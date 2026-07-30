@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""
+WebInterface – OWASP 2025 Top 10 Vulnerability Scanner
+=======================================================
+Flask-based interactive web application that allows users to input a URL or IP,
+select the target type, and trigger detailed scans for each of the OWASP 2025
+Top 10 vulnerability categories — one at a time.
+
+Author: Principal Cybersecurity Expert
+"""
+
+import os
+import re
+import asyncio
+import ipaddress
+from flask import Flask, render_template, request, jsonify
+
+# Scanner registry
+from scanners import SCANNER_REGISTRY, OWASP_METADATA
+
+# ──────────────────────────────────────────────────────────────
+# App Configuration
+# ──────────────────────────────────────────────────────────────
+app = Flask(__name__)
+app.config['SECRET_KEY'] = 'owasp-2025-scanner-secret-key'
+
+
+# ──────────────────────────────────────────────────────────────
+# Helper Functions
+# ──────────────────────────────────────────────────────────────
+
+def is_valid_ip(target: str) -> bool:
+    """Validate if the target string is a valid IPv4 or IPv6 address."""
+    try:
+        ipaddress.ip_address(target.strip())
+        return True
+    except ValueError:
+        return False
+
+
+def is_valid_url(target: str) -> bool:
+    """Validate if the target string is a well-formed URL."""
+    url_pattern = re.compile(
+        r'^https?://'
+        r'(?:(?:[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\.)+[A-Z]{2,6}\.?|'
+        r'localhost|'
+        r'\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})'
+        r'(?::\d+)?'
+        r'(?:/?|[/?]\S+)$', re.IGNORECASE)
+    return bool(url_pattern.match(target.strip()))
+
+
+def auto_detect_target_type(target: str) -> str:
+    """Automatically detect whether the target is an IP address or a URL."""
+    if is_valid_ip(target):
+        return "ip"
+    elif is_valid_url(target):
+        return "url"
+    # If it looks like a domain name (contains dots, no protocol)
+    elif re.match(r'^[a-zA-Z0-9]([a-zA-Z0-9\-]*[a-zA-Z0-9])?(\.[a-zA-Z]{2,})+$', target.strip()):
+        return "url"
+    return "unknown"
+
+
+def normalize_target(target: str, target_type: str) -> str:
+    """Normalize the target input based on its type."""
+    target = target.strip()
+    if target_type == "ip":
+        return target
+    elif target_type == "url":
+        # Ensure protocol prefix
+        if not target.startswith(('http://', 'https://')):
+            target = 'https://' + target
+        return target
+    return target
+
+
+async def run_scanner(owasp_id: str, target: str) -> dict:
+    """Instantiate and run the appropriate scanner for the given OWASP category."""
+    scanner_class = SCANNER_REGISTRY.get(owasp_id)
+    if not scanner_class:
+        return {
+            "error": True,
+            "message": f"No scanner registered for category {owasp_id}",
+            "category": owasp_id,
+            "title": "Unknown",
+            "findings": [],
+            "summary": "Scanner not found.",
+            "risk_level": "INFO"
+        }
+
+    try:
+        scanner = scanner_class(target)
+        result = await scanner.run_scan()
+        return result
+    except Exception as e:
+        return {
+            "error": True,
+            "message": f"Scanner execution failed: {str(e)}",
+            "category": owasp_id,
+            "title": OWASP_METADATA.get(owasp_id, {}).get("title", "Unknown"),
+            "findings": [],
+            "summary": f"An error occurred during scanning: {str(e)}",
+            "risk_level": "INFO"
+        }
+
+
+# ──────────────────────────────────────────────────────────────
+# Routes
+# ──────────────────────────────────────────────────────────────
+
+@app.route('/')
+def index():
+    """Render the main home page with all OWASP Top 10 options."""
+    return render_template('index.html', owasp_metadata=OWASP_METADATA)
+
+
+@app.route('/api/detect-target', methods=['POST'])
+def detect_target():
+    """API endpoint to auto-detect whether input is an IP or URL."""
+    data = request.get_json()
+    target = data.get('target', '').strip()
+
+    if not target:
+        return jsonify({"success": False, "message": "No target provided."})
+
+    detected_type = auto_detect_target_type(target)
+    normalized = normalize_target(target, detected_type) if detected_type != "unknown" else target
+
+    response = {
+        "success": True,
+        "detected_type": detected_type,
+        "normalized_target": normalized,
+        "message": ""
+    }
+
+    if detected_type == "ip":
+        response["message"] = f"'{target}' detected as an IP address."
+    elif detected_type == "url":
+        response["message"] = f"'{target}' detected as a URL. Normalized to: {normalized}"
+    else:
+        response["success"] = False
+        response["message"] = f"Could not determine if '{target}' is an IP or URL. Please select manually."
+
+    return jsonify(response)
+
+
+@app.route('/api/scan', methods=['POST'])
+def scan():
+    """API endpoint to trigger a single OWASP category scan."""
+    data = request.get_json()
+    target = data.get('target', '').strip()
+    owasp_id = data.get('owasp_id', '').strip()
+
+    # Validation
+    if not target:
+        return jsonify({"success": False, "message": "No target provided."})
+    if not owasp_id or owasp_id not in SCANNER_REGISTRY:
+        return jsonify({"success": False, "message": f"Invalid OWASP category: {owasp_id}"})
+
+    # Run the scanner asynchronously
+    result = asyncio.run(run_scanner(owasp_id, target))
+    result["target"] = target
+    result["success"] = not result.get("error", False)
+
+    return jsonify(result)
+
+
+# ──────────────────────────────────────────────────────────────
+# Entry Point
+# ──────────────────────────────────────────────────────────────
+
+if __name__ == '__main__':
+    print("=" * 60)
+    print("🛡️  OWASP 2025 Top 10 Vulnerability Scanner")
+    print("=" * 60)
+    print("🌐 Starting Web Interface...")
+    print("📍 Open http://localhost:5000 in your browser")
+    print("=" * 60)
+    app.run(host='0.0.0.0', port=5000, debug=True)
