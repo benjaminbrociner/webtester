@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Local scan data and reports (contain scanned targets/findings)
+*.db
+*.sarif
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store

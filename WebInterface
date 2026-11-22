@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""
+WebInterface – OWASP 2025 Top 10 Vulnerability Scanner
+=======================================================
+Flask web app: start background scans of one or more OWASP 2025 Top 10
+categories, follow their progress, browse the history, download reports
+(HTML / JSON / SARIF) and compare two scans.
+
+Run:  python3 WebInterface
+Env:  WEBTESTER_HOST (default 127.0.0.1), WEBTESTER_PORT (default 5000),
+      WEBTESTER_DB (history database, default ./webtester.db),
+      WEBTESTER_ALLOWED_TARGETS (optional allowlist: hosts, *.domain, IPs, CIDRs),
+      WEBTESTER_ALLOWED_HOSTS (extra host names this UI may be reached by, e.g. behind a proxy),
+      WEBTESTER_HISTORY_LIMIT (finished scans kept in history, default 200),
+      FLASK_DEBUG=1 to enable the debugger (never on a reachable interface).
+
+Only scan systems you own or are authorised to test.
+"""
+
+import ipaddress
+import json
+import os
+
+from flask import Flask, Response, abort, jsonify, render_template, request
+from urllib.parse import urlsplit
+
+from scanners import OWASP_METADATA
+from scanners.base import ScanOptions, normalize_target
+from service import reports
+from service.jobs import JobManager
+from service.storage import Storage
+
+app = Flask(__name__)
+jobs = JobManager(Storage())
+
+# Host names the UI answers to. Anything else is refused, which defeats DNS-rebinding attacks
+# where a malicious web page points its own domain at 127.0.0.1 to reach this API.
+ALLOWED_HOSTS = {"localhost", "127.0.0.1", "::1"} | {
+    h.strip().lower() for h in os.environ.get("WEBTESTER_ALLOWED_HOSTS", "").split(",") if h.strip()}
+if os.environ.get("WEBTESTER_HOST", "127.0.0.1") not in ("0.0.0.0", "::", ""):
+    ALLOWED_HOSTS.add(os.environ.get("WEBTESTER_HOST", "127.0.0.1").lower())
+
+UI_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+          "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+REPORT_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'"
+
+
+@app.before_request
+def guard_request():
+    host = (urlsplit(f"//{request.host}").hostname or "").lower()
+    if host not in ALLOWED_HOSTS:
+        abort(403, description="Unexpected Host header.")
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = request.headers.get("Origin")
+        if origin is not None and origin != request.host_url.rstrip("/"):
+            abort(403, description="Cross-origin request refused.")
+
+
+@app.after_request
+def security_headers(response):
+    response.headers.setdefault("Content-Security-Policy", UI_CSP)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Frame-Options"] = "DENY"
+    return response
+
+
+@app.errorhandler(403)
+def forbidden(exc):
+    return _error(getattr(exc, "description", "Forbidden."), 403)
+
+REPORT_FORMATS = {  # format → (extension, media type)
+    "html": ("html", "text/html"),
+    "json": ("json", "application/json"),
+    "sarif": ("sarif", "application/sarif+json"),
+}
+
+
+def _error(message: str, status: int = 400):
+    return jsonify({"success": False, "error": True, "message": message}), status
+
+
+def _without_results(scan: dict) -> dict:
+    return {k: v for k, v in scan.items() if k != "results"}
+
+
+def _parse_headers(text: str) -> dict[str, str]:
+    """'Name: value' per line (blank lines ignored) → dict. ValueError on a malformed line."""
+    headers = {}
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        name, sep, value = line.partition(":")
+        if not sep or not name.strip():
+            raise ValueError(f"Header line {n} is not in 'Name: value' form.")
+        headers[name.strip()] = value.strip()
+    return headers
+
+
+def _options(data: dict) -> ScanOptions:
+    """Build ScanOptions from the request body (ValueError on bad input)."""
+    headers, cookies = data.get("headers") or "", data.get("cookies") or ""
+    if not isinstance(headers, str) or not isinstance(cookies, str):
+        raise ValueError("headers and cookies must be strings.")
+    max_pages, rate = data.get("max_pages"), data.get("rate_limit") or 0
+    if max_pages is not None and (isinstance(max_pages, bool) or not isinstance(max_pages, int)):
+        raise ValueError("max_pages must be an integer or null.")
+    if isinstance(rate, bool) or not isinstance(rate, (int, float)):
+        raise ValueError("rate_limit must be a number.")
+    return ScanOptions(profile=str(data.get("profile") or "safe"), headers=_parse_headers(headers),
+                       cookies=cookies.strip(), max_pages=max_pages, rate_limit=float(rate),
+                       osv_lookup=data.get("osv_lookup", True) is not False)
+
+
+@app.route("/")
+def index():
+    return render_template("index.html", owasp_metadata=OWASP_METADATA)
+
+
+@app.route("/api/detect-target", methods=["POST"])
+def detect_target():
+    """Normalise the input and tell the user how it will be scanned."""
+    data = request.get_json(silent=True) or {}
+    raw = str(data.get("target", "")).strip()
+    try:
+        url = normalize_target(raw)
+    except ValueError as exc:
+        return _error(str(exc))
+
+    try:
+        ipaddress.ip_address(url.host)
+        kind = "IP address"
+    except ValueError:
+        kind = "host name"
+    return jsonify({
+        "success": True,
+        "normalized_target": str(url),
+        "message": f"Detected {kind} '{url.host}'. Will scan {url}",
+    })
+
+
+@app.route("/api/scans", methods=["POST"])
+def start_scan():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _error("Expected a JSON object.")
+    if data.get("consent") is not True:
+        return _error("Confirm that you own the target or are authorised to test it.")
+    try:
+        scan = jobs.start(str(data.get("target") or ""), data.get("categories") or "all", _options(data))
+    except PermissionError as exc:
+        return _error(str(exc), 403)
+    except OverflowError as exc:
+        return _error(str(exc), 429)
+    except ValueError as exc:
+        return _error(str(exc))
+    return jsonify({"success": True, "scan": scan}), 202
+
+
+@app.route("/api/scans", methods=["GET"])
+def list_scans():
+    return jsonify({"success": True, "scans": jobs.list()})
+
+
+@app.route("/api/scans/<scan_id>", methods=["GET"])
+def get_scan(scan_id):
+    scan = jobs.get(scan_id)
+    if scan is None:
+        return _error("Scan not found.", 404)
+    if request.args.get("results") == "0":  # light-weight progress polling
+        scan = _without_results(scan)
+    return jsonify({"success": True, "scan": scan})
+
+
+@app.route("/api/scans/<scan_id>/cancel", methods=["POST"])
+def cancel_scan(scan_id):
+    try:
+        if not jobs.cancel(scan_id):
+            return _error("Scan has already finished.", 409)
+    except KeyError:
+        return _error("Scan not found.", 404)
+    return jsonify({"success": True})
+
+
+@app.route("/api/scans/<scan_id>", methods=["DELETE"])
+def delete_scan(scan_id):
+    if not jobs.delete(scan_id):
+        return _error("Scan not found.", 404)
+    return jsonify({"success": True})
+
+
+@app.route("/api/scans/<scan_id>/report", methods=["GET"])
+def scan_report(scan_id):
+    fmt = request.args.get("format", "html").lower()
+    if fmt not in REPORT_FORMATS:
+        return _error("format must be html, json or sarif.")
+    scan = jobs.get(scan_id)
+    if scan is None:
+        return _error("Scan not found.", 404)
+    body = {"html": reports.to_html, "json": reports.to_json,
+            "sarif": lambda s: json.dumps(reports.to_sarif(s), indent=2)}[fmt](scan)
+    ext, mimetype = REPORT_FORMATS[fmt]
+    inline = fmt == "html" and request.args.get("inline") == "1"
+    disposition = "inline" if inline else f'attachment; filename="webtester-{scan["id"]}.{ext}"'
+    return Response(body, mimetype=mimetype,
+                    headers={"Content-Disposition": disposition, "Content-Security-Policy": REPORT_CSP})
+
+
+@app.route("/api/compare", methods=["GET"])
+def compare_scans():
+    old, new = jobs.get(request.args.get("old", "")), jobs.get(request.args.get("new", ""))
+    if old is None or new is None:
+        return _error("Scan not found.", 404)
+    return jsonify({"success": True, "old": _without_results(old), "new": _without_results(new),
+                    "diff": reports.diff(old, new)})
+
+
+if __name__ == "__main__":
+    host = os.environ.get("WEBTESTER_HOST", "127.0.0.1")
+    port = int(os.environ.get("WEBTESTER_PORT", "5000"))
+    debug = os.environ.get("FLASK_DEBUG") == "1"
+    print("=" * 60)
+    print("🛡️  OWASP 2025 Top 10 Vulnerability Scanner")
+    print(f"📍 Open http://{'localhost' if host in ('127.0.0.1', '0.0.0.0') else host}:{port}")
+    if host != "127.0.0.1":
+        print("⚠️  Listening beyond localhost: anyone who can reach this port can make the server scan any host.")
+    if os.environ.get("WEBTESTER_ALLOWED_TARGETS"):
+        print(f"🎯 Allowed targets: {os.environ['WEBTESTER_ALLOWED_TARGETS']}")
+    print("=" * 60)
+    app.run(host=host, port=port, debug=debug, threaded=True)

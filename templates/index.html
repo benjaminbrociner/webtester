@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>OWASP 2025 Top 10 Scanner</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+
+<header class="app-header">
+    <div class="header-content">
+        <h1><span class="shield-icon">🛡️</span> OWASP 2025 Top 10 Vulnerability Scanner</h1>
+        <p class="subtitle">Black-box security checks against the OWASP Top 10. Only scan systems you own or are authorised to test.</p>
+    </div>
+</header>
+
+<main class="main-container">
+
+    <!-- ─── ABOUT ─── -->
+    <section class="about-section">
+        <details>
+            <summary><span class="section-icon">ℹ️</span> What is this tool?</summary>
+            <div class="about-body">
+                <p>This scanner checks a website against the <strong>OWASP Top 10 (2025)</strong>, the most common
+                   web-application security risks. It crawls the site, runs the checks for one category or all ten,
+                   and shows each finding with evidence, its severity, why it matters and how to fix it.</p>
+                <p>It is a <strong>black-box</strong> scan: it only sees what a visitor sees (pages, headers, cookies
+                   and how the server reacts to unusual input). Supply a session cookie or header to scan logged-in
+                   areas. It avoids requests that could change data. A clean result means nothing was found with these
+                   checks, not that the site is secure; confirm important findings manually.</p>
+                <p class="about-warning">⚠️ Only scan systems you own or have written permission to test.</p>
+            </div>
+        </details>
+    </section>
+
+    <!-- ─── TARGET & OPTIONS ─── -->
+    <section>
+        <h2><span class="section-icon">🎯</span> Target</h2>
+
+        <div class="input-group">
+            <label for="targetInput">IP address or URL</label>
+            <div class="input-row">
+                <input type="text" id="targetInput" placeholder="e.g. 192.168.1.100, example.com or https://example.com:8443/app" autocomplete="off" spellcheck="false">
+                <button id="detectBtn" class="btn btn-detect" title="Check and normalise the target">🔍 Check target</button>
+            </div>
+        </div>
+        <div id="detectionMsg" class="detection-msg" role="status" aria-live="polite"></div>
+
+        <details class="options-panel">
+            <summary>⚙️ Scan options</summary>
+            <div class="options-grid">
+                <label class="option">
+                    <span>Profile</span>
+                    <select id="optProfile">
+                        <option value="passive">Passive — only read pages a visitor would see</option>
+                        <option value="safe" selected>Safe — standard checks, no data-changing requests</option>
+                        <option value="full">Full — deeper crawl and more test inputs (slower)</option>
+                    </select>
+                </label>
+                <label class="option">
+                    <span>Max pages to crawl</span>
+                    <input type="number" id="optMaxPages" min="1" max="500" placeholder="25 (100 in Full)">
+                </label>
+                <label class="option">
+                    <span>Rate limit (requests/second, 0 = no limit)</span>
+                    <input type="number" id="optRate" min="0" step="0.5" value="0">
+                </label>
+                <label class="option option-wide">
+                    <span>Extra request headers, one per line — e.g. <code>Authorization: Bearer …</code></span>
+                    <textarea id="optHeaders" rows="2" spellcheck="false" autocomplete="off"></textarea>
+                </label>
+                <label class="option option-wide">
+                    <span>Cookie header for logged-in scanning — e.g. <code>sessionid=abc123</code></span>
+                    <input type="text" id="optCookies" spellcheck="false" autocomplete="off">
+                </label>
+                <p class="option-note option-wide">Credentials are only sent to the target and are never saved in scan history.</p>
+            </div>
+        </details>
+
+        <label class="consent">
+            <input type="checkbox" id="consentBox">
+            I own this target or have written permission to test it.
+        </label>
+
+        <div class="action-row">
+            <button id="scanAllBtn" class="btn btn-primary">🚀 Scan all categories</button>
+            <span class="action-hint">…or click a single category below.</span>
+        </div>
+    </section>
+
+    <!-- ─── CATEGORY GRID ─── -->
+    <section>
+        <h2><span class="section-icon">🔬</span> Categories</h2>
+        <div class="category-grid">
+            {% for owasp_id in owasp_metadata %}
+                {% set meta = owasp_metadata[owasp_id] %}
+                <div class="category-card" data-owasp-id="{{ owasp_id }}" data-title="{{ meta.title }}" data-icon="{{ meta.icon }}" tabindex="0" role="button">
+                    <span class="scan-status-badge">Ready</span>
+                    <div class="card-header">
+                        <span class="card-icon">{{ meta.icon }}</span>
+                        <span class="card-id">{{ owasp_id }}:2025</span>
+                        <span class="card-title">{{ meta.title }}</span>
+                    </div>
+                    <p class="card-description">{{ meta.description }}</p>
+                </div>
+            {% endfor %}
+        </div>
+    </section>
+
+    <!-- ─── PROGRESS ─── -->
+    <section id="progressSection" hidden>
+        <div class="result-header">
+            <h2><span class="section-icon">⏳</span> Scan in progress</h2>
+            <button id="cancelBtn" class="btn btn-close-results">✕ Cancel</button>
+        </div>
+        <p id="progressText" class="progress-text" aria-live="polite"></p>
+        <div id="progressBar" class="progress-bar" role="progressbar" aria-label="Scan progress"
+             aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="progressFill" class="progress-fill"></div></div>
+    </section>
+
+    <!-- ─── RESULTS ─── -->
+    <section class="results-section" id="resultsSection">
+        <div class="result-header">
+            <h2 id="resultTitle" tabindex="-1"><span class="section-icon">📊</span> Scan Results</h2>
+            <button id="closeResultsBtn" class="btn btn-close-results">✕ Close</button>
+        </div>
+        <div class="result-overview">
+            <span id="resultBadge" class="result-badge info">INFO</span>
+            <div id="countsRow" class="counts-row"></div>
+        </div>
+        <div id="summaryBox" class="summary-box"></div>
+        <div id="exportRow" class="export-row"></div>
+        <div id="findingsContainer"></div>
+    </section>
+
+    <!-- ─── HISTORY & COMPARE ─── -->
+    <section>
+        <div class="result-header">
+            <h2><span class="section-icon">🗂️</span> Scan history</h2>
+            <button id="refreshHistoryBtn" class="btn btn-close-results">↻ Refresh</button>
+        </div>
+        <div class="table-wrap">
+            <table class="history-table">
+                <thead><tr><th>Date</th><th>Target</th><th>Categories</th><th>Status</th><th>Risk</th><th></th></tr></thead>
+                <tbody id="historyBody"></tbody>
+            </table>
+        </div>
+        <div class="compare-row">
+            <label>Older scan <select id="compareOld"></select></label>
+            <label>Newer scan <select id="compareNew"></select></label>
+            <button id="compareBtn" class="btn btn-detect">⇄ Compare</button>
+        </div>
+        <div id="compareResult"></div>
+    </section>
+
+</main>
+
+<footer class="app-footer">
+    <p>🛡️ OWASP 2025 Top 10 Vulnerability Scanner</p>
+</footer>
+
+<script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>

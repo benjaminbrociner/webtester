@@ -1,0 +1,13 @@
+webtester.db
+*.db
+*.sarif
+__pycache__/
+*.pyc
+.pytest_cache/
+.git/
+.venv/
+venv/
+.vscode/
+.idea/
+Dockerfile
+.dockerignore
