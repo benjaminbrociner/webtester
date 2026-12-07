@@ -17,6 +17,9 @@ import asyncio
 import json
 import sys
 
+if sys.version_info < (3, 11):
+    sys.exit("WebTester needs Python 3.11 or newer.")
+
 from scanners.base import PROFILES, SEVERITIES, SEVERITY_RANK, ScanOptions
 from service import reports
 from service.jobs import execute, new_scan

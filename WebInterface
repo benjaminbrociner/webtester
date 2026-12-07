@@ -10,6 +10,7 @@ Run:  python3 WebInterface
 Env:  WEBTESTER_HOST (default 127.0.0.1), WEBTESTER_PORT (default 5000),
       WEBTESTER_DB (history database, default ./webtester.db),
       WEBTESTER_ALLOWED_TARGETS (optional allowlist: hosts, *.domain, IPs, CIDRs),
+      WEBTESTER_ALLOW_PRIVATE=1 to allow loopback / private / link-local targets (local labs),
       WEBTESTER_ALLOWED_HOSTS (extra host names this UI may be reached by, e.g. behind a proxy),
       WEBTESTER_HISTORY_LIMIT (finished scans kept in history, default 200),
       FLASK_DEBUG=1 to enable the debugger (never on a reachable interface).
@@ -20,6 +21,10 @@ Only scan systems you own or are authorised to test.
 import ipaddress
 import json
 import os
+import sys
+
+if sys.version_info < (3, 11):
+    sys.exit("WebTester needs Python 3.11 or newer.")
 
 from flask import Flask, Response, abort, jsonify, render_template, request
 from urllib.parse import urlsplit
@@ -28,6 +33,7 @@ from scanners import OWASP_METADATA
 from scanners.base import ScanOptions, normalize_target
 from service import reports
 from service.jobs import JobManager
+from service.policy import private_allowed_by_env
 from service.storage import Storage
 
 app = Flask(__name__)
@@ -223,8 +229,14 @@ if __name__ == "__main__":
     print("🛡️  OWASP 2025 Top 10 Vulnerability Scanner")
     print(f"📍 Open http://{'localhost' if host in ('127.0.0.1', '0.0.0.0') else host}:{port}")
     if host != "127.0.0.1":
-        print("⚠️  Listening beyond localhost: anyone who can reach this port can make the server scan any host.")
+        print("⚠️  Listening beyond localhost: anyone who can reach this port can make the server scan any public host.")
     if os.environ.get("WEBTESTER_ALLOWED_TARGETS"):
         print(f"🎯 Allowed targets: {os.environ['WEBTESTER_ALLOWED_TARGETS']}")
+    if private_allowed_by_env():
+        print("🏠 Private / loopback targets allowed (WEBTESTER_ALLOW_PRIVATE)")
     print("=" * 60)
-    app.run(host=host, port=port, debug=debug, threaded=True)
+    if debug:  # the interactive debugger only exists in Flask's development server
+        app.run(host=host, port=port, debug=True, threaded=True)
+    else:
+        from waitress import serve
+        serve(app, host=host, port=port, threads=8)
