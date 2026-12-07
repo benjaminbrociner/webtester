@@ -36,10 +36,18 @@ these checks", not "secure".
 - Before reporting a file or page, it confirms the page really exists and that its content matches.
 - Reflection tests use unique markers.
 - It never sends PUT/DELETE/PATCH requests, never guesses passwords and never submits purchases.
+- The default `safe` profile submits no forms: POST-form injection tests, the XXE test and the login-throttling
+  test only run in the `full` profile.
 - The crawler skips logout and delete links, including those listed in `sitemap.xml`, and stays on the target's
-  host and port.
-- Your session cookie and headers are only sent to the target. If the target redirects elsewhere they are dropped,
-  and redirects to hosts outside the allowlist are not followed.
+  site (its host, the `www.` variant, and its port).
+- Your session cookie and headers are only sent to the exact target origin (same scheme, host and port). They are
+  never sent over plain HTTP when the target is HTTPS, nor to the `www.` variant, another port or another host;
+  the one exception is the upgrade of an `http://` target to `https://` on the same host.
+- Loopback, private, link-local and cloud-metadata addresses (e.g. `127.0.0.1`, `10.0.0.0/8`, `169.254.169.254`)
+  are refused unless you opt in with `WEBTESTER_ALLOW_PRIVATE=1` or `--allow-private`. The check uses the resolved
+  IP address of every connection, redirects included, so a host name pointing at an internal address is refused too.
+- Evidence never contains secret values seen on the target (cookie values, tokens, session IDs, password hashes):
+  only their names.
 
 ## What each category checks
 
@@ -61,14 +69,18 @@ page links to are tested too.
 
 ## Quick start (web app)
 
+Requires **Python 3.11 or newer**.
+
 ```bash
 pip install -r requirements.txt
 python3 WebInterface
 ```
 
-Open <http://localhost:5000>, then:
+The web app is served by [Waitress](https://docs.pylonsproject.org/projects/waitress/) (`FLASK_DEBUG=1` uses
+Flask's development server instead). Open <http://localhost:5000>, then:
 
-1. Enter a target, for example `example.com`, `192.168.1.10:8080` or `https://example.com/app`.
+1. Enter a target, for example `example.com` or `https://example.com/app`. Local lab targets such as
+   `192.168.1.10:8080` need `WEBTESTER_ALLOW_PRIVATE=1` (see [Settings](#settings-environment-variables)).
 2. Optionally open **Scan options**.
 3. Confirm that you are authorised to test the target.
 4. Click **Scan all categories**, or click a single category card.
@@ -80,10 +92,10 @@ open, export, delete or compare them.
 
 | Option | Meaning |
 |--------|---------|
-| **Profile** | `passive`: only reads pages a visitor would see, with no test inputs. `safe` (default): the standard checks. `full`: crawls more pages and tests more inputs, so it is slower. |
+| **Profile** | `passive`: only reads pages a visitor would see, with no test inputs. `safe` (default): the standard checks with test inputs in URL parameters and a few deliberately unparseable requests; no forms are submitted. `full`: also submits forms (POST-form injection, XXE, login throttling), crawls more pages and tests more inputs, so it is slower and can create data on the target. |
 | **Max pages** | Crawl budget. Default 25 (100 in `full`), up to 500. |
 | **Rate limit** | Maximum requests per second (0.1–1000), so you don't overload the site. `0` means no limit. |
-| **Headers / Cookie** | Sent with every request for logged-in scanning, e.g. `Authorization: Bearer …` or `sessionid=…`. They are never saved in the history. |
+| **Headers / Cookie** | Sent with every request to the exact target origin for logged-in scanning, e.g. `Authorization: Bearer …` or `sessionid=…`. They are never saved in the history. If the site redirects to `https://` or to `www.`, enter that final address as the target. |
 
 ### Reports
 
@@ -91,11 +103,11 @@ Every scan can be exported from the results panel, or from `GET /api/scans/<id>/
 
 - **HTML**: a readable report. Open it and use your browser's *Print → Save as PDF* for a PDF.
 - **JSON**: the full scan record.
+- **SARIF 2.1.0**: for GitHub code scanning and other security dashboards.
 
 **Compare** lists findings that are *new*, *fixed* and *still present* between two scans, plus *not re-tested*
 ones (for example when the newer scan used a different profile or a check was skipped), so a skipped check is
 never mistaken for a fix.
-- **SARIF 2.1.0**: for GitHub code scanning and other security dashboards.
 
 ### Settings (environment variables)
 
@@ -104,7 +116,8 @@ never mistaken for a fix.
 | `WEBTESTER_HOST` | `127.0.0.1` | Interface to listen on. Anyone who can reach it can make your machine scan any host. |
 | `WEBTESTER_PORT` | `5000` | Port for the web interface. |
 | `WEBTESTER_DB` | `./webtester.db` | SQLite file holding the scan history. |
-| `WEBTESTER_ALLOWED_TARGETS` | *(any)* | Comma-separated allowlist of hosts, `*.domain`, IPs or CIDRs (e.g. `example.com,*.example.com,10.0.0.0/8`). Applies to the web app, the CLI and every redirect the scanner follows. |
+| `WEBTESTER_ALLOWED_TARGETS` | *(any public host)* | Comma-separated allowlist of hosts, `*.domain`, IPs or CIDRs (e.g. `example.com,*.example.com,10.0.0.0/8`). Applies to the web app, the CLI and every redirect the scanner follows. Private ranges additionally need `WEBTESTER_ALLOW_PRIVATE=1`. |
+| `WEBTESTER_ALLOW_PRIVATE` | off | `1` allows loopback, private, link-local and other non-public addresses as targets (local labs, test VMs). Off by default so an exposed instance cannot be used to probe internal networks or cloud metadata endpoints. The CLI equivalent is `--allow-private`. |
 | `WEBTESTER_ALLOWED_HOSTS` | *(none)* | Extra host names the web UI may be opened under (e.g. behind a reverse proxy). By default only `localhost`, `127.0.0.1` and `[::1]` are accepted, which blocks DNS-rebinding attacks from malicious websites. |
 | `WEBTESTER_HISTORY_LIMIT` | `200` | Finished scans kept in the history; older ones are deleted automatically. |
 | `FLASK_DEBUG` | off | `1` turns on the Flask debugger. Use only on localhost. |
@@ -113,7 +126,7 @@ never mistaken for a fix.
 
 ```bash
 python3 scan.py https://staging.example.com                         # all categories, text summary
-python3 scan.py 127.0.0.1:8080 -c A02,A05 --profile full
+python3 scan.py 127.0.0.1:8080 -c A02,A05 --profile full --allow-private   # local lab target
 python3 scan.py https://app.example.com -H "Authorization: Bearer $TOKEN" --cookie "sid=..."
 python3 scan.py https://staging.example.com --format sarif -o webtester.sarif --fail-on high
 ```
@@ -124,8 +137,8 @@ python3 scan.py https://staging.example.com --format sarif -o webtester.sarif --
 | `1` | Findings at or above the `--fail-on` severity — use this to block a deploy |
 | `2` | Error: unreachable target, target not allowed, bad arguments, or a category crashed |
 
-Other flags: `--max-pages`, `--rate`, `--no-osv` (don't contact osv.dev), `--format text|json|html|sarif`, and
-`--save` (store the result in the history database). Run `python3 scan.py --help` for all of them.
+Other flags: `--max-pages`, `--rate`, `--no-osv` (don't contact osv.dev), `--format text|json|html|sarif`,
+`--allow-private` (allow loopback / private targets) and `--save` (store the result in the history database). Run `python3 scan.py --help` for all of them.
 
 ## Docker
 
@@ -135,8 +148,9 @@ docker run --rm -p 127.0.0.1:5000:5000 -v webtester-data:/data webtester
 ```
 
 Publish the port to `127.0.0.1` only, as shown above, and/or set `-e WEBTESTER_ALLOWED_TARGETS=...`. The container
-runs as a non-root user and keeps its history in the `/data` volume. For the CLI:
-`docker run --rm webtester python scan.py https://staging.example.com`.
+runs the web app with Waitress as a non-root user and keeps its history in the `/data` volume. Internal and
+loopback targets are refused unless you add `-e WEBTESTER_ALLOW_PRIVATE=1` (inside the container, `localhost` is the
+container itself). For the CLI: `docker run --rm webtester python scan.py https://staging.example.com`.
 
 ## Tests
 
@@ -145,14 +159,16 @@ pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The suite starts two practice sites from `tests/targets.py` on free local ports:
+The suite starts two practice sites from `tests/targets.py` on free local ports (it sets
+`WEBTESTER_ALLOW_PRIVATE=1` for itself, since they run on `127.0.0.1`):
 
 - A **deliberately vulnerable** site. Every scanner must find its planted issues.
 - A **hardened single-page app** that answers every URL with the same page. This is the false-positive trap: no
   scanner may report anything medium or worse there.
 
 The suite also covers the base engine (crawler, profiles, rate limit, error handling), the tool's own safety
-(credentials on redirects, allowlist on redirects, crawler scope, Host/Origin checks), the API, background jobs,
+(credential scope, allowlist and non-public-address refusal on redirects, crawler scope, secret redaction,
+no form submissions in `safe`, Host/Origin checks), the API, background jobs,
 history, reports, compare and the CLI exit codes. GitHub Actions runs it on every push
 (`.github/workflows/tests.yml`).
 
@@ -161,6 +177,7 @@ You can also start the practice sites by hand:
 ```bash
 python3 tests/targets.py vuln 5101   # deliberately vulnerable
 python3 tests/targets.py safe 5102   # hardened single-page app
+WEBTESTER_ALLOW_PRIVATE=1 python3 scan.py 127.0.0.1:5101   # scan one of them
 ```
 
 ## Project layout
@@ -173,7 +190,7 @@ scanners/a01_… a10_…      One scanner per OWASP category
 service/jobs.py           Background scan jobs (shared by the web app and the CLI)
 service/storage.py        SQLite scan history (credentials are never stored)
 service/reports.py        HTML / JSON / SARIF reports and scan comparison
-service/policy.py         Target allowlist
+service/policy.py         Target allowlist and non-public address guard
 templates/, static/       Web interface
 tests/                    Practice sites and the pytest suite
 Dockerfile                Container image

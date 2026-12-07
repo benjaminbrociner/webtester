@@ -27,7 +27,7 @@
                    and shows each finding with evidence, its severity, why it matters and how to fix it.</p>
                 <p>It is a <strong>black-box</strong> scan: it only sees what a visitor sees (pages, headers, cookies
                    and how the server reacts to unusual input). Supply a session cookie or header to scan logged-in
-                   areas. It avoids requests that could change data. A clean result means nothing was found with these
+                   areas. The default Safe profile submits no forms; only the Full profile does. A clean result means nothing was found with these
                    checks, not that the site is secure; confirm important findings manually.</p>
                 <p class="about-warning">⚠️ Only scan systems you own or have written permission to test.</p>
             </div>
@@ -41,7 +41,7 @@
         <div class="input-group">
             <label for="targetInput">IP address or URL</label>
             <div class="input-row">
-                <input type="text" id="targetInput" placeholder="e.g. 192.168.1.100, example.com or https://example.com:8443/app" autocomplete="off" spellcheck="false">
+                <input type="text" id="targetInput" placeholder="e.g. example.com or https://example.com:8443/app" autocomplete="off" spellcheck="false">
                 <button id="detectBtn" class="btn btn-detect" title="Check and normalise the target">🔍 Check target</button>
             </div>
         </div>
@@ -54,8 +54,8 @@
                     <span>Profile</span>
                     <select id="optProfile">
                         <option value="passive">Passive — only read pages a visitor would see</option>
-                        <option value="safe" selected>Safe — standard checks, no data-changing requests</option>
-                        <option value="full">Full — deeper crawl and more test inputs (slower)</option>
+                        <option value="safe" selected>Safe — standard checks, no form submissions</option>
+                        <option value="full">Full — also submits forms (may create data), deeper crawl (slower)</option>
                     </select>
                 </label>
                 <label class="option">
@@ -74,7 +74,7 @@
                     <span>Cookie header for logged-in scanning — e.g. <code>sessionid=abc123</code></span>
                     <input type="text" id="optCookies" spellcheck="false" autocomplete="off">
                 </label>
-                <p class="option-note option-wide">Credentials are only sent to the target and are never saved in scan history.</p>
+                <p class="option-note option-wide">Credentials are only sent to the exact target origin (same scheme, host and port), never over plain HTTP to an HTTPS target, and are never saved in scan history.</p>
             </div>
         </details>
 
