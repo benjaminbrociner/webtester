@@ -42,8 +42,8 @@ SCANNER_REGISTRY = {
 # Human-readable metadata for the UI
 OWASP_METADATA = {
     "A01": {"title": "Broken Access Control", "icon": "🔓",
-            "description": "Path traversal, exposed sensitive files, unauthenticated admin areas, "
-                           "access-control bypass tricks, dangerous HTTP methods and CORS misconfiguration."},
+            "description": "Exposed sensitive files (.env, .git, database dumps), admin pages reachable "
+                           "without login, web-root path traversal and advertised write / TRACE methods."},
     "A02": {"title": "Security Misconfiguration", "icon": "⚙️",
             "description": "Missing security headers, version banners, cookie flags, directory listing "
                            "and exposed default or diagnostic pages."},
@@ -55,13 +55,13 @@ OWASP_METADATA = {
                            "legacy TLS protocol support and mixed content."},
     "A05": {"title": "Injection", "icon": "💉",
             "description": "SQL injection, reflected XSS, OS command injection, template injection (SSTI), "
-                           "NoSQL operator injection, CRLF/header injection and XXE."},
+                           "NoSQL operator injection, CRLF/header injection; POST forms and XXE in the full profile."},
     "A06": {"title": "Insecure Design", "icon": "🏗️",
             "description": "Sensitive data in URLs, excessive data exposure from APIs, client-trusted hidden "
                            "fields, missing CSRF protection and secrets kept in browser storage."},
     "A07": {"title": "Authentication Failures", "icon": "🔑",
-            "description": "Login form transport, credentials over GET, brute-force throttling, password "
-                           "policy hints, session IDs in URLs and weak JWTs."},
+            "description": "Login form transport, credentials over GET, brute-force throttling (full "
+                           "profile), password policy hints, session IDs in URLs and weak JWTs."},
     "A08": {"title": "Software or Data Integrity Failures", "icon": "🛡️",
             "description": "Subresource Integrity on third-party code, unpinned CDN assets, serialized "
                            "objects in cookies and parameters, and exposed CI/CD configuration."},

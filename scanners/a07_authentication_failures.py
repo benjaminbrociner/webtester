@@ -1,6 +1,6 @@
 """
-A07:2025 - Identification and Authentication Failures
-=====================================================
+A07:2025 - Authentication Failures
+==================================
 Finds password forms on the crawled pages (and, outside the passive profile, a few common
 login/register paths) and checks how they send credentials, runs ONE bounded brute-force
 throttling test with random, non-existent usernames, reads password-length hints on
@@ -49,7 +49,7 @@ def _b64json(part: str):
 
 class A07AuthenticationFailuresScanner(BaseScanner):
     category = "A07"
-    title = "Identification and Authentication Failures"
+    title = "Authentication Failures"
     reference = "https://owasp.org/Top10/2025/A07_2025-Authentication_Failures/"
 
     def __init__(self, target: str, **kwargs):
