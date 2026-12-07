@@ -186,3 +186,7 @@ Dockerfile                Container image
 - Logged-in scanning uses a session you supply; the scanner does not log in by itself.
 - A09 can only report indirect signals; real logging and alerting happen on the server.
 - Results are a starting point. Confirm important findings manually before acting on them.
+
+## License
+
+[MIT](LICENSE)
