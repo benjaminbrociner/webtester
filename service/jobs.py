@@ -21,7 +21,7 @@ from typing import Callable
 
 from scanners import OWASP_METADATA, SCANNER_REGISTRY
 from scanners.base import SEVERITIES, SEVERITY_RANK, ScanContext, ScanOptions, normalize_target
-from service.policy import check_target_allowed
+from service.policy import check_target_allowed, check_target_public
 from service.storage import Storage
 
 log = logging.getLogger("webtester.jobs")
@@ -51,9 +51,11 @@ def parse_categories(categories) -> list[str]:
 
 
 def new_scan(target: str, categories, options: ScanOptions) -> dict:
-    """Validate target (ValueError), allowlist (PermissionError) and categories; build a queued record."""
+    """Validate target (ValueError), allowlist and address policy (PermissionError) and categories;
+    build a queued record."""
     url = str(normalize_target(target))
     check_target_allowed(url)
+    check_target_public(url, options.allow_private)
     cats = parse_categories(categories)
     return {"id": secrets.token_hex(6), "target": url, "categories": cats, "options": options.public(),
             "status": "queued", "created": utc_now(), "finished": None,

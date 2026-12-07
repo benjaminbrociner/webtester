@@ -10,6 +10,10 @@ import threading
 import pytest
 from werkzeug.serving import make_server
 
+# The practice sites run on 127.0.0.1, which the scanner refuses by default: opt in for the tests.
+# Tests of the refusal itself pass allow_private=False or remove the variable.
+os.environ["WEBTESTER_ALLOW_PRIVATE"] = "1"
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tests"))

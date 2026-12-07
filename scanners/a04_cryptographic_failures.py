@@ -20,6 +20,7 @@ from yarl import URL
 
 from scanners._common import scope_pages
 from scanners.base import BaseScanner, Response, parse_html, passive
+from service.policy import public_addresses
 
 HSTS_MIN_AGE = 15_552_000  # 180 days
 EXPIRY_WARN_DAYS = 30
@@ -75,11 +76,22 @@ class A04CryptographicFailuresScanner(BaseScanner):
     def tls_port(self) -> int:
         return (self.port or 443) if self.scheme == "https" else 443
 
+    def _connect_address(self) -> str:
+        """Address for the raw TCP/TLS probes: the host itself for lab scans, otherwise a vetted public IP
+        (the same non-public-address rule the HTTP client enforces). Raises OSError if there is none."""
+        if self.options.allow_private:
+            return self.host
+        addresses = public_addresses(self.host)
+        if not addresses:
+            raise OSError(f"{self.host} resolves only to non-public addresses (blocked)")
+        return addresses[0]
+
     async def _port_open(self, port: int) -> bool:
         """TCP pre-check so a closed port is not counted as a failed (scan-degrading) request."""
         try:
-            _, writer = await asyncio.wait_for(asyncio.open_connection(self.host, port), self.request_timeout)
-        except (OSError, asyncio.TimeoutError):
+            address = await asyncio.to_thread(self._connect_address)
+            _, writer = await asyncio.wait_for(asyncio.open_connection(address, port), self.request_timeout)
+        except (OSError, UnicodeError, asyncio.TimeoutError):
             return False
         writer.close()
         return True
@@ -105,7 +117,7 @@ class A04CryptographicFailuresScanner(BaseScanner):
 
     def _tls_connect(self, ctx: ssl.SSLContext) -> tuple[dict, str]:
         """Blocking TLS handshake; returns (peer certificate dict (empty when unverified), session summary)."""
-        with socket.create_connection((self.host, self.tls_port), timeout=self.request_timeout) as sock:
+        with socket.create_connection((self._connect_address(), self.tls_port), timeout=self.request_timeout) as sock:
             with ctx.wrap_socket(sock, server_hostname=self.host) as tls:
                 cipher = tls.cipher()
                 summary = f"{tls.version() or '?'}, cipher {cipher[0] if cipher else '?'}"

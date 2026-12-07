@@ -24,19 +24,24 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import errno
 import html as html_lib
 import ipaddress
 import json
 import re
 import secrets
+import socket
 import time
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Any, Awaitable, Callable, Iterable
 
 import aiohttp
+import aiohttp.abc
 from multidict import CIMultiDictProxy
 from yarl import URL
+
+from service.policy import ALLOW_PRIVATE_ENV, is_blocked_ip, ip_literal, private_allowed_by_env
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 SEVERITY_RANK = {s: i for i, s in enumerate(reversed(SEVERITIES))}  # info=0 … critical=4
@@ -98,10 +103,14 @@ class ScanOptions:
     max_pages: int | None = None                           # crawl budget (None = profile default)
     rate_limit: float = 0.0                                # max requests/second, 0 = unlimited
     osv_lookup: bool = True                                # A03: query osv.dev for library CVEs
+    # Allow loopback / private / link-local targets (local labs). None = WEBTESTER_ALLOW_PRIVATE env var.
+    allow_private: bool | None = None
     # Called with every URL before a redirect is followed; raise PermissionError to refuse (allowlist).
     target_check: Callable[[URL], None] | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self):
+        if self.allow_private is None:
+            self.allow_private = private_allowed_by_env()
         if self.profile not in PROFILES:
             raise ValueError(f"Unknown profile {self.profile!r}; use one of {', '.join(PROFILES)}.")
         if self.rate_limit != 0 and not 0.1 <= self.rate_limit <= 1000:
@@ -123,7 +132,27 @@ class ScanOptions:
         """Options safe to store or display (auth values redacted)."""
         return {"profile": self.profile, "max_pages": self.max_pages, "rate_limit": self.rate_limit,
                 "osv_lookup": self.osv_lookup, "authenticated": self.authenticated,
+                "allow_private": self.allow_private,
                 "auth_headers": sorted(self.headers), "cookies": bool(self.cookies)}
+
+
+class PublicOnlyResolver(aiohttp.abc.AbstractResolver):
+    """DNS resolver that drops non-public addresses, so a host name that resolves (or is
+    rebound) to 127.0.0.1, 10.x, 169.254.169.254 … can never be connected to."""
+
+    def __init__(self):
+        self._inner = aiohttp.ThreadedResolver()
+
+    async def resolve(self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET):
+        results = await self._inner.resolve(host, port, family)
+        public = [r for r in results if not is_blocked_ip(r["host"])]
+        if not public:  # errno + message so aiohttp's connection error shows the reason
+            raise OSError(errno.EACCES, f"{host} resolves only to non-public addresses (blocked; set "
+                                        f"{ALLOW_PRIVATE_ENV}=1 to scan local lab targets)")
+        return public
+
+    async def close(self) -> None:
+        await self._inner.close()
 
 
 class RateLimiter:
@@ -456,7 +485,8 @@ class BaseScanner:
     # ── entry point ───────────────────────────────────────────
     async def run_scan(self) -> dict:
         started = time.monotonic()
-        connector = aiohttp.TCPConnector(ssl=False, limit=self.max_concurrency)
+        connector = aiohttp.TCPConnector(ssl=False, limit=self.max_concurrency,
+                                         resolver=None if self.options.allow_private else PublicOnlyResolver())
         async with aiohttp.ClientSession(
             connector=connector, headers={"User-Agent": self.user_agent},
             cookie_jar=aiohttp.DummyCookieJar(),  # only the user-supplied cookies are ever sent
@@ -717,7 +747,28 @@ class BaseScanner:
             headers["Cookie"] = self.options.cookies
         return headers
 
+    def blocked_address(self, url: URL) -> bool:
+        """True if ``url`` names a non-public IP literal and private targets are not allowed.
+        (Host names are checked after DNS resolution by PublicOnlyResolver.)"""
+        literal = ip_literal(url.host or "")
+        return bool(literal) and not self.options.allow_private and is_blocked_ip(literal)
+
+    def sends_credentials(self, url: URL) -> bool:
+        """User-supplied headers and cookies go only to the target origin: same scheme, host and port.
+
+        The one exception is the HTTPS upgrade of a plain-HTTP target on the default ports
+        (http://host → https://host). Credentials are never sent over plain HTTP to an HTTPS target,
+        nor to the www./apex variant or another port of the site.
+        """
+        if (url.host or "").lower() != self.host.lower():
+            return False
+        if url.scheme == self.scheme and url.port == self.port:
+            return True
+        return self.scheme == "http" and self.port == 80 and url.scheme == "https" and url.port == 443
+
     def _may_follow(self, url: URL) -> bool:
+        if self.blocked_address(url):
+            return False
         if self.options.target_check is None:
             return True
         try:
@@ -729,8 +780,9 @@ class BaseScanner:
     async def _request(self, method, url, data, json_body, headers, allow_redirects, timeout) -> Response | None:
         """Send a request, following redirects by hand so every hop is checked.
 
-        User-supplied credentials go only to in-scope URLs, and redirects to hosts the
-        allowlist refuses are not followed (the redirect response is returned instead).
+        User-supplied credentials go only to the target origin (see sends_credentials), and
+        redirects to hosts the allowlist refuses or to non-public IP literals are not followed
+        (the redirect response is returned instead).
         """
         start = time.monotonic()
         history: list[tuple[int, str]] = []
@@ -756,7 +808,12 @@ class BaseScanner:
     async def _send(self, method, url, data, json_body, headers, timeout) -> Response | None:
         """One HTTP exchange, no redirects. Returns None (and counts a failure) on network errors."""
         assert self._session is not None and self._sem is not None, "fetch() used outside run_scan()"
-        send_headers = {**(self._auth_headers() if self.in_scope(url) else {}), **(headers or {})}
+        if self.blocked_address(url):
+            self.failed_requests += 1
+            self.last_error = (f"{url.host} is a non-public address (blocked; set {ALLOW_PRIVATE_ENV}=1 "
+                               "to scan local lab targets)")
+            return None
+        send_headers = {**(self._auth_headers() if self.sends_credentials(url) else {}), **(headers or {})}
         async with self._sem:
             await self.ctx.limiter.wait()
             self.request_count += 1

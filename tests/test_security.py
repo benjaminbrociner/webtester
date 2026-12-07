@@ -201,6 +201,65 @@ def test_allowlist_matching(monkeypatch, entries, url, allowed):
             policy.check_target_allowed(URL(url))
 
 
+# ── credential scope ──────────────────────────────────────────────────────────
+@pytest.mark.parametrize("target, url, sent", [
+    ("https://example.com/", "https://example.com/account", True),
+    ("https://example.com/", "http://example.com/", False),         # never downgraded to plain HTTP
+    ("https://example.com/", "https://www.example.com/", False),    # www. variant is another origin
+    ("https://example.com/", "https://example.com:8443/", False),   # another port
+    ("https://example.com/", "https://other.example/", False),
+    ("http://example.com/", "http://example.com/page", True),
+    ("http://example.com/", "https://example.com/", True),          # the HTTPS upgrade is allowed
+    ("http://example.com:8080/", "https://example.com/", False),
+    ("http://example.com/", "http://example.com:8080/", False),
+])
+def test_credentials_only_for_exact_origin(target, url, sent):
+    scanner = Fetcher(target, None, options=ScanOptions(headers={"Authorization": "Bearer t"}, cookies="sid=1"))
+    assert scanner.sends_credentials(URL(url)) is sent
+
+
+# ── non-public addresses ──────────────────────────────────────────────────────
+@pytest.mark.parametrize("ip, blocked", [
+    ("127.0.0.1", True), ("10.1.2.3", True), ("172.16.0.1", True), ("192.168.1.10", True),
+    ("169.254.169.254", True), ("100.100.100.200", True), ("0.0.0.0", True), ("224.0.0.1", True),
+    ("::1", True), ("fe80::1", True), ("fd00:ec2::254", True), ("::ffff:127.0.0.1", True),
+    ("93.184.215.14", False), ("2606:4700:4700::1111", False),
+])
+def test_non_public_addresses(ip, blocked):
+    assert policy.is_blocked_ip(ip) is blocked
+
+
+def test_private_targets_need_an_opt_in(monkeypatch):
+    monkeypatch.delenv("WEBTESTER_ALLOW_PRIVATE", raising=False)
+    assert ScanOptions().allow_private is False
+    for target in ("http://127.0.0.1/", "http://[::1]:8080/", "http://169.254.169.254/latest/meta-data/",
+                   "http://localhost/"):  # a host name is checked by its resolved address
+        with pytest.raises(PermissionError):
+            policy.check_target_public(target)
+    policy.check_target_public("http://127.0.0.1/", allow_private=True)
+    monkeypatch.setenv("WEBTESTER_ALLOW_PRIVATE", "1")
+    assert ScanOptions().allow_private is True
+
+
+def test_scanner_refuses_non_public_addresses(sites):
+    """Enforced on every connection: IP literals before sending, host names after DNS resolution."""
+    s_url, _ = sites
+    for target in (s_url, f"http://localhost:{URL(s_url).port}"):
+        hits.clear()
+        _, _, result = run_with(target, allow_private=False)
+        assert result["error"] and "non-public" in result["message"], result.get("message")
+        assert not hits, "no request may reach a private address"
+
+
+def test_redirects_to_non_public_addresses_are_not_followed():
+    scanner = Fetcher("https://example.com/", None, options=ScanOptions(allow_private=False))
+    assert not scanner._may_follow(URL("http://169.254.169.254/latest/meta-data/"))
+    assert not scanner._may_follow(URL("http://[::1]/"))
+    assert scanner._may_follow(URL("https://93.184.215.14/"))
+    lab = Fetcher("https://example.com/", None, options=ScanOptions(allow_private=True))
+    assert lab._may_follow(URL("http://10.0.0.5/"))
+
+
 # ── web UI guard ──────────────────────────────────────────────────────────────
 @pytest.fixture
 def client(tmp_path, monkeypatch):

@@ -38,6 +38,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-pages", type=int, help="crawl budget (default depends on profile)")
     p.add_argument("--rate", type=float, default=0.0, help="max requests per second (0 = unlimited)")
     p.add_argument("--no-osv", action="store_true", help="don't query osv.dev for library vulnerabilities")
+    p.add_argument("--allow-private", action="store_true", default=None,
+                   help="allow loopback / private / link-local targets, e.g. a local lab "
+                        "(same as WEBTESTER_ALLOW_PRIVATE=1)")
     p.add_argument("--format", choices=FORMATS, default="text", help="report format (default: text)")
     p.add_argument("-o", "--output", metavar="FILE", help="write the report to FILE (text summary goes to stderr)")
     p.add_argument("--fail-on", choices=(*SEVERITIES[:-1], "none"), default="high",
@@ -57,7 +60,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError(f"Header {h!r} is not in 'Name: value' form.")
             headers[name.strip()] = value.strip()
         options = ScanOptions(profile=args.profile, headers=headers, cookies=args.cookie.strip(),
-                              max_pages=args.max_pages, rate_limit=args.rate, osv_lookup=not args.no_osv)
+                              max_pages=args.max_pages, rate_limit=args.rate, osv_lookup=not args.no_osv,
+                              allow_private=args.allow_private)
         scan = new_scan(args.target, args.categories, options)
     except (ValueError, PermissionError) as exc:
         print(f"scan.py: error: {exc}", file=sys.stderr)
