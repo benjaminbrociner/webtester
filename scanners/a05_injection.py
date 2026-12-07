@@ -17,6 +17,7 @@ from __future__ import annotations
 import random
 import re
 from dataclasses import dataclass, field
+from urllib.parse import urlencode
 
 from scanners.base import BaseScanner, Response
 
@@ -170,6 +171,27 @@ class A05InjectionScanner(BaseScanner):
     def loc(self, pt: Point) -> str:
         return f"{pt.method} {pt.path} (parameter '{pt.param}')"
 
+    def location(self, pt: Point) -> str:
+        """A URL that identifies the injection point (endpoint + parameter), so two vulnerable
+        parameters are two distinct findings in reports and scan comparisons."""
+        url = self.url(pt.path)
+        if pt.method == "GET":
+            return str(url.with_query({pt.param: ""}))
+        return str(url.with_fragment(f"post:{pt.param}"))
+
+    def proof(self, pt: Point, payload: str, r: Response | None, shown: str = "") -> str:
+        """Request/response transcript for a finding: the exact request sent and the matching response part."""
+        if pt.method == "POST":
+            request = f"POST {self.url(pt.path)}  body: {urlencode({**pt.base, pt.param: payload})}"
+        else:
+            request = f"GET {self.url(pt.path, {**pt.base, pt.param: payload})}"
+        return self.evidence(r, shown, request=request)
+
+    def point_finding(self, pt: Point, payload: str, r: Response | None, shown: str,
+                      title: str, severity: str, detail: str, explanation: str) -> dict:
+        return self.finding(title, severity, detail, explanation, location=self.location(pt),
+                            evidence=self.proof(pt, payload, r, shown))
+
     # ── SQL injection: error-based ────────────────────────────
     async def check_sql_error(self) -> list[dict]:
         out = []
@@ -178,12 +200,14 @@ class A05InjectionScanner(BaseScanner):
             base = await self.baseline(pt)
             if base is not None and SQL_ERROR.search(base.text):
                 continue  # the normal page already contains the signature
-            r = await self.probe(pt, pt.sample + "'")
+            payload = pt.sample + "'"
+            r = await self.probe(pt, payload)
             if r is None:
                 continue
             m = SQL_ERROR.search(r.text)
             if m:
-                out.append(self.finding(
+                out.append(self.point_finding(
+                    pt, payload, r, context(r.text, m.start(), m.end()),
                     "SQL injection (database error)", "high",
                     f"{self.loc(pt)}: appending a single quote returned HTTP {r.status} with a "
                     f"SQL error not present in the baseline: {snippet(m.group(0))}",
@@ -205,7 +229,10 @@ class A05InjectionScanner(BaseScanner):
             if t == f:
                 continue
             if ratio(t, f) < 0.9:
-                out.append(self.finding(
+                out.append(self.point_finding(
+                    pt, pt.sample + "' OR '1'='1", true_r,
+                    f"true condition: {len(true_r.text)} bytes; false condition (AND '1'='2'): "
+                    f"{len(false_r.text)} bytes",
                     "SQL injection (boolean blind)", "high",
                     f"{self.loc(pt)}: a true condition (OR '1'='1') and a false condition "
                     f"(AND '1'='2') produced materially different pages "
@@ -233,7 +260,9 @@ class A05InjectionScanner(BaseScanner):
                 if test is None:  # timeout is inconclusive, never a finding
                     continue
                 if test.elapsed - ctrl.elapsed >= delay - 1:
-                    out.append(self.finding(
+                    out.append(self.point_finding(
+                        pt, tmpl.format(v=pt.sample, n=delay), test,
+                        f"answered after {test.elapsed:.1f}s (0s-delay control: {ctrl.elapsed:.1f}s)",
                         "SQL injection (time blind)", "high",
                         f"{self.loc(pt)}: a {name} {delay}s sleep payload took "
                         f"{test.elapsed:.1f}s versus {ctrl.elapsed:.1f}s for the same payload "
@@ -256,7 +285,9 @@ class A05InjectionScanner(BaseScanner):
                 continue
             if base is not None and needle in base.text:
                 continue
-            out.append(self.finding(
+            at = r.text.index(needle)
+            out.append(self.point_finding(
+                pt, payload, r, context(r.text, at, at + len(needle)),
                 "Reflected cross-site scripting", "high",
                 f"{self.loc(pt)}: the value was reflected into the HTML with '<' and '>' "
                 f"unescaped ({snippet(needle)} appeared verbatim), so a tag can be injected.",
@@ -282,7 +313,9 @@ class A05InjectionScanner(BaseScanner):
                     break
             if hit:
                 payload, r = hit
-                out.append(self.finding(
+                at = r.text.index(product)
+                out.append(self.point_finding(
+                    pt, payload, r, context(r.text, at, at + len(product)),
                     "OS command injection", "critical",
                     f"{self.loc(pt)}: payload {snippet(payload)} made the response contain the "
                     f"shell-computed value {product} (= {a}*{b}), which is absent from the "
@@ -307,11 +340,13 @@ class A05InjectionScanner(BaseScanner):
                     continue
                 if product in r.text and product not in payload and \
                         (base is None or product not in base.text):
-                    hit = (payload, product, a, b)
+                    hit = (payload, product, a, b, r)
                     break
             if hit:
-                payload, product, a, b = hit
-                out.append(self.finding(
+                payload, product, a, b, r = hit
+                at = r.text.index(product)
+                out.append(self.point_finding(
+                    pt, payload, r, context(r.text, at, at + len(product)),
                     "Server-side template injection", "critical",
                     f"{self.loc(pt)}: template expression {snippet(payload)} was evaluated to "
                     f"{product} (= {a}*{b}) in the response.",
@@ -337,7 +372,9 @@ class A05InjectionScanner(BaseScanner):
             if r is None:
                 continue
             if any(marker in v for v in r.headers.values()):
-                out.append(self.finding(
+                injected = next(f"{k}: {v}" for k, v in r.headers.items() if marker in v)
+                out.append(self.point_finding(
+                    pt, payload, r, f"response header {injected[:120]}",
                     "CRLF / HTTP header injection", "high",
                     f"{self.loc(pt)}: a value containing CR/LF caused the injected response "
                     f"header 'X-Wtcrlf: {marker}' to appear.",
@@ -366,7 +403,10 @@ class A05InjectionScanner(BaseScanner):
                     f"{self.loc(pt)}: operator injection via {pt.param}[$ne] returned a NoSQL "
                     f"driver error: {snippet(m.group(0))}",
                     "A query operator reached the database driver, so the value is placed in a "
-                    "NoSQL query without type enforcement. Query logic can be subverted."))
+                    "NoSQL query without type enforcement. Query logic can be subverted.",
+                    location=self.location(pt),
+                    evidence=self.evidence(r, context(r.text, m.start(), m.end()),
+                                           request=f"GET {self.url(pt.path, params)}")))
         return out
 
     # ── LDAP injection ────────────────────────────────────────
@@ -376,12 +416,14 @@ class A05InjectionScanner(BaseScanner):
             base = await self.baseline(pt)
             if base is not None and LDAP_ERROR.search(base.text):
                 continue
-            r = await self.probe(pt, pt.sample + "*)(uid=*")
+            payload = pt.sample + "*)(uid=*"
+            r = await self.probe(pt, payload)
             if r is None:
                 continue
             m = LDAP_ERROR.search(r.text)
             if m:
-                out.append(self.finding(
+                out.append(self.point_finding(
+                    pt, payload, r, context(r.text, m.start(), m.end()),
                     "LDAP injection", "high",
                     f"{self.loc(pt)}: an LDAP filter metacharacter payload returned a directory "
                     f"error: {snippet(m.group(0))}",
@@ -402,13 +444,16 @@ class A05InjectionScanner(BaseScanner):
                                  headers={"Content-Type": "application/xml"})
             if r is None:
                 continue
-            if re.search(r"root:x:0:0:", r.text):
+            if m := re.search(r"root:x:0:0:", r.text):
+                url = self.url(path)
                 out.append(self.finding(
                     "XML external entity (XXE)", "critical",
                     f"POST {path}: an XML body declaring a SYSTEM entity for /etc/passwd caused "
                     f"the file contents to be returned (HTTP {r.status}).",
                     "The XML parser resolves external entities, allowing local file disclosure "
-                    "and server-side request forgery."))
+                    "and server-side request forgery.",
+                    location=url, evidence=self.evidence(r, context(r.text, m.start(), m.end()),
+                                                         request=f"POST {url}  body: {body}")))
         return out
 
 
@@ -424,6 +469,11 @@ def strip(text: str, *tokens: str) -> str:
 def ratio(a: str, b: str) -> float:
     import difflib
     return difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
+
+
+def context(text: str, start: int, end: int, width: int = 60) -> str:
+    """The matched part of a response with a little surrounding text, on one line."""
+    return " ".join(text[max(0, start - width):end + width].split())[:300]
 
 
 def snippet(s: str) -> str:

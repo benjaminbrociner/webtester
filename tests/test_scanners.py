@@ -49,6 +49,7 @@ def test_findings_are_complete(scan, vuln_url, category):
         if f["severity"] != "info":
             assert f["cwe"] and f["cwe"].startswith("CWE-"), f["title"]
             assert f["remediation"], f["title"]
+            assert f["location"] and f["evidence"], f"{category}: {f['title']} has no location / evidence"
 
 
 @pytest.mark.parametrize("category", sorted(EXPECTED_ON_VULN))
@@ -164,3 +165,35 @@ def test_a09_missing_csp_is_not_double_reported(scan, vuln_url, edge_url):
 def test_a07_brute_force_finding_is_tentative(scan, vuln_url):
     bf = [f for f in scan("A07", vuln_url)["findings"] if "brute-force" in f["title"]]
     assert bf and bf[0]["confidence"] == "tentative"
+
+
+# ── locations and secret redaction ──
+
+def test_a05_findings_identify_the_parameter(scan, vuln_url):
+    """Every injection finding names its endpoint + parameter, so two vulnerable parameters stay two findings."""
+    findings = [f for f in scan("A05", vuln_url, osv_lookup=False)["findings"] if f["severity"] != "info"]
+    assert findings
+    keys = [(f["title"], f["location"]) for f in findings]
+    assert len(keys) == len(set(keys))
+    for f in findings:
+        assert "?" in f["location"] or "#post:" in f["location"], f["location"]
+        assert f["evidence"].startswith(("GET ", "POST ")), f["evidence"]
+
+
+SECRETS_ON_VULN = {
+    "A02": ["abc123"],                                      # PHPSESSID cookie value
+    "A06": ["5f4dcc3b5aa765d61d8327deb882cf99",             # password hash returned by /api/users
+            "eyJ1c2VyIjoiYWxpY2UifQ"],                      # token written to localStorage
+    "A07": ["eyJ1c2VyIjoiYWxpY2UifQ", "ABCDEF0123456789"],  # JWT claims, session ID in page text
+    "A08": ["rO0ABXNyABFqYXZhLnV0aWwuSGFzaE1hcA=="],        # full serialized cookie value
+}
+
+
+@pytest.mark.parametrize("category", sorted(SECRETS_ON_VULN))
+def test_findings_do_not_copy_secret_values(scan, vuln_url, category):
+    result = scan(category, vuln_url, osv_lookup=False)
+    assert result["findings"]
+    text = repr(result["findings"])
+    for secret in SECRETS_ON_VULN[category]:
+        assert secret not in text, f"{category} copied the secret {secret!r} into a finding"
+

@@ -21,6 +21,26 @@ def is_session_cookie(name: str) -> bool:
     return bool(SESSION_COOKIE.search(name)) and not ANTI_CSRF_COOKIE.search(name)
 
 
+# Secret values (cookies, tokens, session IDs) seen on the target are never copied into findings:
+# reports and the history database are shared and stored, so evidence keeps names, never values.
+REDACTED = "REDACTED"
+
+
+def redact_set_cookie(header: str) -> str:
+    """'sid=abc123; Path=/; HttpOnly' → 'sid=REDACTED; Path=/; HttpOnly' (name and attributes kept)."""
+    pair, sep, attrs = header.partition(";")
+    name = pair.partition("=")[0].strip()
+    return f"{name}={REDACTED}{sep}{attrs}"
+
+
+def redact_query(url: URL, names) -> URL:
+    """The URL with the values of the given query parameters replaced by REDACTED."""
+    names = set(names)
+    if not names & set(url.query):
+        return url
+    return url.with_query([(k, REDACTED if k in names else v) for k, v in url.query.items()])
+
+
 def scope_pages(scanner: BaseScanner) -> list[Response]:
     """Crawled pages that belong to the target (same site and port); other hosts are never analysed."""
     return [p for p in scanner.site.pages if p is not None and scanner.in_scope(p.url)]

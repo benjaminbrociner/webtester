@@ -18,7 +18,7 @@ from functools import cached_property
 
 from yarl import URL
 
-from ._common import is_session_cookie, scope_pages
+from ._common import REDACTED, is_session_cookie, redact_query, scope_pages
 from .base import BaseScanner, Response, parse_html, passive
 
 MAX_API = 15        # API GETs (×3 in the full profile)
@@ -72,10 +72,16 @@ class A06InsecureDesignScanner(BaseScanner):
     async def _check_url_parameters(self) -> list[dict]:
         hits: dict[tuple[str, str], tuple[URL, Response | None]] = {}  # (param, where) -> (url, response)
 
+        def sensitive(name: str) -> bool:
+            return bool(SENSITIVE_PARAM.search(name)) and not BENIGN_PARAM.search(name)
+
         def scan(u: URL, where: str, resp: Response | None = None, names=None) -> None:
             for name in names if names is not None else u.query.keys():
-                if SENSITIVE_PARAM.search(name) and not BENIGN_PARAM.search(name):
+                if sensitive(name):
                     hits.setdefault((name, where), (u, resp))
+
+        def clean(u: URL) -> URL:  # the parameter values themselves are the secret: never report them
+            return redact_query(u, [n for n in u.query if sensitive(n)])
 
         for u in self.site.links:
             scan(u, "link")
@@ -90,10 +96,11 @@ class A06InsecureDesignScanner(BaseScanner):
                         scan(u, "redirect Location", page)
 
         return [self.finding(
-            f"Sensitive parameter '{name}' sent in URL", "medium", f"{where}: {str(u)[:120]}",
+            f"Sensitive parameter '{name}' sent in URL", "medium", f"{where}: {str(clean(u))[:120]}",
             "Values in URLs end up in browser history, server and proxy logs and Referer headers.",
-            cwe=598, confidence="firm", location=u,
-            evidence=self.evidence(resp, f"redirected to {u}") if resp else f"{where}: {u}",
+            cwe=598, confidence="firm", location=clean(u),
+            evidence=(self.evidence(resp, f"redirected to {clean(u)}", request=f"GET {clean(resp.url)}")
+                      if resp else f"{where}: {clean(u)}"),
             remediation=f"Send '{name}' in a POST body or a request header instead of the query string, "
                         "and rotate any values that were already exposed.")
             for (name, where), (u, resp) in hits.items()]
@@ -111,13 +118,12 @@ class A06InsecureDesignScanner(BaseScanner):
             keys = self._sensitive_keys(resp.json())
             if not keys:
                 continue
-            m = re.search(r'"(?:%s)"\s*:\s*[^,}\]]{1,60}' % "|".join(map(re.escape, sorted(keys))), resp.text)
             findings.append(self.finding(
                 "API response exposes sensitive fields", "high",
                 f"{resp.url.path} returns non-empty {', '.join(sorted(keys))}",
                 "The API returns credentials or sensitive personal data to the client.",
                 cwe=213, confidence="confirmed", location=resp.url,
-                evidence=self.evidence(resp, m.group(0) if m else json.dumps(sorted(keys))),
+                evidence=self.evidence(resp, ", ".join(f"{json.dumps(k)}: <{REDACTED}>" for k in sorted(keys))),
                 remediation="Serialize API responses through an allow-list of fields the client needs and never "
                             "return password hashes, secrets or payment data."))
         return findings
@@ -190,8 +196,7 @@ class A06InsecureDesignScanner(BaseScanner):
                     "Another site can submit this form in the user's browser with their cookies.",
                     cwe=352, confidence="firm", location=form.action,
                     evidence=self.evidence(cookie_page, "Set-Cookie: " + "; ".join(
-                        h.split(";", 1)[0] for h in cookie_page.set_cookies
-                        if h.split("=", 1)[0].strip() in weak)[:200]),
+                        f"{name}={REDACTED}" for name in sorted(weak))[:200]),
                     remediation="Add a per-session anti-CSRF token to the form and verify it on submit, and set "
                                 "SameSite=Lax or Strict on session cookies."))
         return findings
@@ -210,7 +215,8 @@ class A06InsecureDesignScanner(BaseScanner):
             for m in STORAGE_WRITE.finditer(code):
                 store, key = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
                 if SECRET_STORAGE_KEY.search(key):
-                    hits.setdefault((store, key), (resp, code[m.start():m.start() + 120].strip()))
+                    # up to the key name only: the stored value may be a real token
+                    hits.setdefault((store, key), (resp, code[m.start():m.end()].strip() + " …"))
         return [self.finding(
             f"Token or secret stored in {store} ('{key}')", "medium", f"{resp.url.path}: {snippet}",
             "Web storage is readable by any script on the origin, so a single XSS exposes the token.",

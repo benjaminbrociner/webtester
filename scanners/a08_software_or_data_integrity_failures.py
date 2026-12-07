@@ -241,7 +241,8 @@ class A08DataIntegrityFailuresScanner(BaseScanner):
         for (where, name), (value, location, page) in candidates.items():
             fmt = serialized_format(value)
             if fmt:
-                shown = f"{value[:60]!r}{'…' if len(value) > 60 else ''}"
+                # the format prefix is proof enough; the rest of the value may be a live session object
+                shown = f"{value[:24]!r}{'…' if len(value) > 24 else ''}"
                 findings.append(self.finding(
                     f"Serialized object in client-controlled data: {name}", "high",
                     f"{where} '{name}' = {shown} → {fmt}.",

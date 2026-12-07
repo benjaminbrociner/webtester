@@ -57,10 +57,13 @@ class A01BrokenAccessControlScanner(BaseScanner):
                 continue
             m = TRAVERSAL_EVIDENCE.search(r.text)
             if m and not TRAVERSAL_EVIDENCE.search(self.root.text):
+                url = f"{self.base_url}/{probe}"
                 findings.append(self.finding(
                     f"Path Traversal at Web Root ({label})", "high",
-                    f"GET {self.base_url}/{probe} returned {r.status} containing '{m.group(0)}'.",
-                    "The server resolves parent-directory sequences, exposing content outside the web root."))
+                    f"GET {url} returned {r.status} containing '{m.group(0)}'.",
+                    "The server resolves parent-directory sequences, exposing content outside the web root.",
+                    location=url,
+                    evidence=self.evidence(r, m.group(0), request=f"GET {url}")))
         return findings
 
     async def _check_sensitive_files(self):
@@ -71,7 +74,10 @@ class A01BrokenAccessControlScanner(BaseScanner):
                 findings.append(self.finding(
                     f"Exposed Sensitive File: {label}", severity,
                     f"{r.url} is publicly readable ({len(r.text)} bytes; content matches a {label.lower()}).",
-                    "This file can contain credentials, API keys or internal hostnames; block it at the web server."))
+                    "This file can contain credentials, API keys or internal hostnames; block it at the web server.",
+                    location=r.url,
+                    # only the length is shown: the file's content is the secret
+                    evidence=self.evidence(r, f"({len(r.text)} bytes, matches the {label.lower()} format)")))
         return findings
 
     async def _check_admin_pages(self):
@@ -85,7 +91,9 @@ class A01BrokenAccessControlScanner(BaseScanner):
             findings.append(self.finding(
                 f"Admin Page Reachable Without Login: {path}", "high",
                 f"{r.url} returned {r.status} with administrative content and no login form.",
-                "Administrative functions appear to be served without authentication; verify manually."))
+                "Administrative functions appear to be served without authentication; verify manually.",
+                location=r.url,
+                evidence=self.evidence(r, ADMIN_CONTENT.search(r.text).group(0))))
         return findings
 
     async def _check_http_methods(self):
@@ -97,10 +105,12 @@ class A01BrokenAccessControlScanner(BaseScanner):
             if {m.strip().upper() for m in allow.split(",")} & {"PUT", "DELETE", "PATCH"}:
                 findings.append(self.finding(
                     "Write Methods Advertised on Root", "low", f"OPTIONS / returned Allow: {allow}",
-                    "Confirm these methods require authentication; they were not exercised by this scan."))
+                    "Confirm these methods require authentication; they were not exercised by this scan.",
+                    location=r.url, evidence=self.evidence(r, f"Allow: {allow[:200]}")))
         r = await self.fetch("/", method="TRACE", allow_redirects=False)
         if r is not None and 200 <= r.status < 300 and r.text.upper().startswith("TRACE "):
             findings.append(self.finding(
                 "HTTP TRACE Method Enabled", "low", f"TRACE / returned {r.status} and echoed the request.",
-                "TRACE echoes request headers back; disable it on the web server."))
+                "TRACE echoes request headers back; disable it on the web server.",
+                location=r.url, evidence=self.evidence(r, r.text.split("\n", 1)[0][:120])))
         return findings

@@ -13,7 +13,7 @@ sensitive files such as .env/.git (A01).
 import asyncio
 import re
 
-from scanners._common import is_session_cookie, scope_pages
+from scanners._common import is_session_cookie, redact_set_cookie, scope_pages
 from scanners.base import BaseScanner, passive
 
 VERSION = re.compile(r"\d+\.\d+")
@@ -129,16 +129,22 @@ class A02SecurityMisconfigurationScanner(BaseScanner):
     @passive
     async def _check_security_headers(self):
         affected: dict[str, list[str]] = {}
+        first_page = {}
         for page in scope_pages(self):
             if page.is_html:
                 for problem in header_problems(page.headers):
                     affected.setdefault(problem, []).append(str(page.url))
+                    first_page.setdefault(problem, page)
         findings = []
         for problem, urls in affected.items():
             title, severity, detail, explanation, remediation, cwe = HEADER_ISSUES[problem]
+            page = first_page[problem]
+            csp = page.headers.get("Content-Security-Policy", "")
             findings.append(self.finding(
                 title, severity, f"{detail} Affected page(s): {_urls(urls)}.", explanation,
-                cwe=cwe, confidence="confirmed", location=urls[0], remediation=remediation))
+                cwe=cwe, confidence="confirmed", location=urls[0], remediation=remediation,
+                evidence=self.evidence(page, f"Content-Security-Policy: {csp[:200]}" if csp and problem in (
+                    "no-script-policy", "unsafe-inline", "wildcard") else detail)))
         return findings
 
     @passive
@@ -166,7 +172,8 @@ class A02SecurityMisconfigurationScanner(BaseScanner):
         for c, page in cookies.values():
             session_like = is_session_cookie(c.name)  # csrftoken / XSRF-TOKEN must stay JS-readable
             common = dict(cwe=None, confidence="confirmed", location=page.url,
-                          evidence=next((h for h in page.set_cookies if h.startswith(c.name + "=")), ""))
+                          evidence=redact_set_cookie(next((h for h in page.set_cookies
+                                                           if h.startswith(c.name + "=")), c.name + "=")))
             if https and not c.secure:
                 findings.append(self.finding(
                     f"Cookie '{c.name}' Missing Secure Flag", "medium" if session_like else "low",

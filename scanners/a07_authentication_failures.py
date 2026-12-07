@@ -20,7 +20,7 @@ import re
 
 from yarl import URL
 
-from ._common import scope_pages
+from ._common import REDACTED, scope_pages
 from .base import BaseScanner, PageForm, Response, _normalize_body, parse_html, passive, resolve
 
 LOGIN_PATHS = ("/login", "/signin", "/sign-in", "/auth/login", "/user/login", "/account/login", "/users/sign_in")
@@ -32,6 +32,11 @@ MAX_LINK_PROBES = 10  # crawled links that were not HTML pages, checked for Basi
 INCONCLUSIVE = {400, 403, 404, 405, 419, 422}  # endpoint refused the request itself (e.g. CSRF/session check)
 SESSION_IN_URL = re.compile(r"[;?&](jsessionid|phpsessid|sid)=([A-Za-z0-9%._-]{8,})", re.I)
 JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*")
+
+
+def redact_session_ids(text: str) -> str:
+    """Replace the session ID values in a URL or snippet with REDACTED (the parameter names stay)."""
+    return SESSION_IN_URL.sub(lambda m: m.group(0)[: m.start(2) - m.start(0)] + REDACTED, text)
 
 
 def _b64json(part: str):
@@ -236,9 +241,10 @@ class A07AuthenticationFailuresScanner(BaseScanner):
         hits: dict[tuple[str, str], tuple[str, Response | None, str]] = {}
 
         def scan(text: str, where: str, loc: str, resp: Response | None = None) -> None:
+            where = redact_session_ids(where)
             for m in SESSION_IN_URL.finditer(text):
-                hits.setdefault((m.group(1).lower(), where),
-                                (text[max(0, m.start() - 40):m.end()][-120:].strip(), resp, loc))
+                shown = redact_session_ids(text[max(0, m.start() - 40):m.end()])[-120:].strip()
+                hits.setdefault((m.group(1).lower(), where), (shown, resp, redact_session_ids(loc)))
 
         for r in (r for r in responses if r.history):
             for u in [h for _, h in r.history[1:]] + [str(r.url)]:
@@ -254,7 +260,8 @@ class A07AuthenticationFailuresScanner(BaseScanner):
             f"Session ID in URL ({name})", "medium", f"{where}: …{snippet}",
             "Session IDs in URLs leak through logs, history and Referer headers and enable session fixation.",
             cwe=598, confidence="firm", location=loc,
-            evidence=self.evidence(resp, snippet) if resp else snippet,
+            evidence=(self.evidence(resp, snippet, request=f"{resp.method} {redact_session_ids(str(resp.url))}")
+                      if resp else snippet),
             remediation="Keep the session ID in an HttpOnly cookie only and disable URL rewriting "
                         "(e.g. tracking-mode COOKIE / session.use_trans_sid=0).")
             for (name, where), (snippet, resp, loc) in hits.items()]
@@ -278,7 +285,8 @@ class A07AuthenticationFailuresScanner(BaseScanner):
             if not (isinstance(head, dict) and "alg" in head and isinstance(payload, dict)):
                 continue
             detail = f"{where}: header {json.dumps(head)[:60]}, claims {', '.join(payload)[:60] or '(none)'}"
-            ev = self.evidence(resp, token[:120])
+            # the header proves the weakness; the claims and signature are the user's credential
+            ev = self.evidence(resp, f"{token.split('.')[0]}.<claims {REDACTED}>.<signature {REDACTED}>")
             if str(head["alg"]).lower() == "none":
                 findings.append(self.finding(
                     "Unsigned JWT (alg: none)", "high", detail,
