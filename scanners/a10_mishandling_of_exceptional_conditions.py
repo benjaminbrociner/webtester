@@ -3,9 +3,9 @@ A10:2025 - Mishandling of Exceptional Conditions
 ================================================
 Sends malformed input (invalid JSON, a broken Content-Type, an unknown HTTP method,
 array-for-scalar parameters, an oversized value, a null byte, invalid UTF-8) to the target,
-API endpoints from the shared crawl (OpenAPI/GraphQL/script refs, a few common API paths) and
-harmless POST forms, and looks for unhandled-exception signals: 5xx responses, stack traces and
-framework debug error pages. Passively: traces/debug pages on crawled pages (including the target
+API endpoints from the shared crawl (OpenAPI/GraphQL/script refs, a few common API paths) and,
+in the full profile only, harmless POST forms. Bodies are deliberately unparseable. It looks for
+unhandled-exception signals: 5xx responses, stack traces and framework debug error pages. Passively: traces/debug pages on crawled pages (including the target
 page) and soft-404 behaviour. Debug consoles at known paths and version banners belong to A02;
 injection payloads belong to A05.
 """
@@ -101,7 +101,8 @@ class A10ExceptionalConditionsScanner(BaseScanner):
         """Same-site endpoints that receive the malformed-body probes, safest sources first."""
         site = self.site
         known = [ep.url for ep in site.api if ep.method in ("GET", "POST")]
-        known += [f.action for f in site.forms if f.method == "post" and not f.has_password()]
+        if self.full:  # submitting a form, even with an unparseable body, is left to the full profile
+            known += [f.action for f in site.forms if f.method == "post" and not f.has_password()]
         known += [u.with_query(None) for u in site.links if API_PATH.search(u.path)]
         known = [u for u in dict.fromkeys(known) if not UNSAFE_PATH.search(u.path)]
         # Common API paths are guessed, so only those that exist are kept.

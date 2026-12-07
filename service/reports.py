@@ -218,7 +218,11 @@ def to_html(scan: dict) -> str:
 _INCOMPLETE_CHECK = ("Check timed out", "Check failed")
 
 
-def _untested_reason(cat: str, new: dict, profile_changed: bool) -> str | None:
+def _skipped(scan: dict, cat: str) -> set[str]:
+    return set((((scan.get("results") or {}).get(cat) or {}).get("stats") or {}).get("skipped_checks") or [])
+
+
+def _untested_reason(cat: str, old: dict, new: dict, profile_changed: bool) -> str | None:
     """Why an old finding in ``cat`` may not have been re-checked by ``new`` (None = it was re-checked)."""
     if profile_changed:
         return "the scans used different profiles"
@@ -228,7 +232,7 @@ def _untested_reason(cat: str, new: dict, profile_changed: bool) -> str | None:
         return f"category {state} in the new scan" if state else "category not part of the new scan"
     if result.get("error"):
         return "category failed in the new scan"
-    if (result.get("stats") or {}).get("skipped_checks"):
+    if _skipped(new, cat) - _skipped(old, cat):  # checks the old scan ran but the new one skipped
         return "some checks were skipped in the new scan"
     if any(str(f.get("title", "")).startswith(_INCOMPLETE_CHECK) for f in result.get("findings") or []):
         return "some checks timed out or failed in the new scan"
@@ -239,7 +243,7 @@ def diff(old: dict, new: dict) -> dict:
     """Findings keyed by (category, title, location): new, fixed, unchanged and untested between two scans.
 
     An old finding missing from the new scan only counts as fixed if its check certainly ran again: same
-    profile, category scanned without error, no skipped / timed-out / failed checks. Otherwise it is
+    profile, category scanned without error, no newly skipped / timed-out / failed checks. Otherwise it is
     listed as untested, with a reason.
     """
     def index(scan):
@@ -249,7 +253,7 @@ def diff(old: dict, new: dict) -> dict:
 
     before, after = index(old), index(new)
     profile_changed = (old.get("options") or {}).get("profile") != (new.get("options") or {}).get("profile")
-    reasons = {c: _untested_reason(c, new, profile_changed) for c in {k[0] for k in before}}
+    reasons = {c: _untested_reason(c, old, new, profile_changed) for c in {k[0] for k in before}}
     gone = [(k, v) for k, v in before.items() if k not in after]
     return {"new": [v for k, v in after.items() if k not in before],
             "fixed": [v for k, v in gone if reasons[k[0]] is None],

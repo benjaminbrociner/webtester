@@ -6,6 +6,7 @@ login/register paths) and checks how they send credentials, runs ONE bounded bru
 throttling test with random, non-existent usernames, reads password-length hints on
 registration forms, and looks for session IDs in URLs, weak JWTs (alg none, no exp) and Basic
 auth over HTTP. For authenticated scans it reports whether the supplied session appears valid.
+The throttling test submits the login form, so it only runs in the full profile.
 Cookie flags are A02, HTTPS/HSTS is A04; MFA, lockout and session lifetime cannot be observed
 from outside.
 """
@@ -21,7 +22,7 @@ import re
 from yarl import URL
 
 from ._common import REDACTED, scope_pages
-from .base import BaseScanner, PageForm, Response, _normalize_body, parse_html, passive, resolve
+from .base import BaseScanner, PageForm, Response, _normalize_body, full_only, parse_html, passive, resolve
 
 LOGIN_PATHS = ("/login", "/signin", "/sign-in", "/auth/login", "/user/login", "/account/login", "/users/sign_in")
 REGISTER_PATHS = ("/register", "/signup", "/sign-up", "/account/register", "/users/sign_up")
@@ -159,6 +160,7 @@ class A07AuthenticationFailuresScanner(BaseScanner):
         return findings
 
     # ── 2. brute-force throttling (one endpoint, ≤ 8 POSTs) ───
+    @full_only  # submits the login form: failed-login counters and logs change
     async def _check_brute_force(self) -> list[dict]:
         candidates = [f for _, f, reg in await self._password_forms()
                       if f.method == "post" and not reg and self.in_scope(f.action)]

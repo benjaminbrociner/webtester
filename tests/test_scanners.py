@@ -14,10 +14,15 @@ EXPECTED_ON_VULN = {
     "A05": ["SQL injection", "Reflected cross-site scripting", "OS command injection",
             "Server-side template injection", "CRLF"],
     "A06": ["API response exposes sensitive fields", "hidden form field 'price'", "localStorage", "CSRF"],
-    "A07": ["alg: none", "brute-force", "with GET", "Session ID in URL"],
+    "A07": ["alg: none", "with GET", "Session ID in URL"],
     "A08": ["Serialized object", "Subresource Integrity", "Unpinned CDN", ".gitlab-ci.yml"],
     "A09": ["No security.txt", "No CSP violation reporting"],
     "A10": ["Stack trace in error response"],
+}
+
+# Checks that submit forms only run in the full profile.
+EXPECTED_ON_VULN_FULL = {
+    "A07": ["brute-force"],
 }
 
 # Findings that are genuinely true on the plain-HTTP hardened site.
@@ -30,6 +35,14 @@ def test_finds_planted_issues(scan, vuln_url, category):
     assert not result["error"], result.get("message")
     titles = " | ".join(f["title"] for f in result["findings"])
     for expected in EXPECTED_ON_VULN[category]:
+        assert expected in titles, f"{category}: expected a finding containing {expected!r}, got: {titles}"
+
+
+@pytest.mark.parametrize("category", sorted(EXPECTED_ON_VULN_FULL))
+def test_finds_planted_issues_in_full_profile(scan, vuln_url, category):
+    result = scan(category, vuln_url, profile="full", osv_lookup=False)
+    titles = " | ".join(f["title"] for f in result["findings"])
+    for expected in EXPECTED_ON_VULN_FULL[category]:
         assert expected in titles, f"{category}: expected a finding containing {expected!r}, got: {titles}"
 
 
@@ -163,11 +176,11 @@ def test_a09_missing_csp_is_not_double_reported(scan, vuln_url, edge_url):
 
 
 def test_a07_brute_force_finding_is_tentative(scan, vuln_url):
-    bf = [f for f in scan("A07", vuln_url)["findings"] if "brute-force" in f["title"]]
+    bf = [f for f in scan("A07", vuln_url, profile="full")["findings"] if "brute-force" in f["title"]]
     assert bf and bf[0]["confidence"] == "tentative"
 
 
-# ── locations and secret redaction ──
+# ── locations, secret redaction and profile boundaries ──
 
 def test_a05_findings_identify_the_parameter(scan, vuln_url):
     """Every injection finding names its endpoint + parameter, so two vulnerable parameters stay two findings."""
@@ -197,3 +210,37 @@ def test_findings_do_not_copy_secret_values(scan, vuln_url, category):
     for secret in SECRETS_ON_VULN[category]:
         assert secret not in text, f"{category} copied the secret {secret!r} into a finding"
 
+
+def test_safe_profile_submits_no_forms(vuln_url, monkeypatch):
+    """safe sends no form submissions: A05 POST-form fuzzing, XXE and the A07 login test are full-only."""
+    import asyncio
+
+    from scanners import SCANNER_REGISTRY
+    from scanners.base import BaseScanner, ScanContext, ScanOptions
+
+    sent = []
+    original = BaseScanner._send
+
+    async def recording(self, method, url, *args, **kwargs):
+        sent.append((self.category, method, url.path))
+        return await original(self, method, url, *args, **kwargs)
+
+    monkeypatch.setattr(BaseScanner, "_send", recording)
+
+    def run(category, profile):
+        ctx = ScanContext(ScanOptions(profile=profile, osv_lookup=False))
+        asyncio.run(SCANNER_REGISTRY[category](vuln_url, context=ctx).run_scan())
+        return ctx
+
+    for category in ("A05", "A07"):
+        run(category, "safe")
+        assert not [s for s in sent if s[0] == category and s[1] == "POST"], f"{category} POSTed in safe"
+    ctx = run("A10", "safe")
+    form_actions = {f.action.path for f in ctx.sitemap.forms if f.method == "post"}
+    api_paths = {e.url.path for e in ctx.sitemap.api} | {"/"}
+    a10_posts = {path for cat, method, path in sent if cat == "A10" and method == "POST"}
+    assert not (a10_posts & (form_actions - api_paths)), "A10 submitted a form in the safe profile"
+
+    sent.clear()
+    run("A07", "full")
+    assert any(m == "POST" for _, m, _ in sent), "the full profile runs the login throttling test"

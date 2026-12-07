@@ -10,6 +10,9 @@ echo page cannot trigger it.
 
 Path traversal and sensitive-file exposure belong to A01 and are not tested here;
 open redirect is also A01. SQLi/XSS/command/template/CRLF/NoSQL/LDAP/XXE only.
+
+The safe profile only sends GET requests (query parameters). Submitting POST forms with
+payloads and the XXE POST can create or change data, so they only run in the full profile.
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ import re
 from dataclasses import dataclass, field
 from urllib.parse import urlencode
 
-from scanners.base import BaseScanner, Response
+from scanners.base import BaseScanner, Response, full_only
 
 # Interpreter-error signatures. Each is specific enough not to match prose.
 SQL_ERROR = re.compile(
@@ -135,11 +138,12 @@ class A05InjectionScanner(BaseScanner):
 
     @property
     def post_points(self) -> list[Point]:
+        """POST form fields. Submitting forms can change data, so only the full profile tests them."""
         cached = getattr(self, "_post_points", None)
         if cached is not None:
             return cached
         pts: list[Point] = []
-        for form in self.site.forms:
+        for form in self.site.forms if self.full else []:
             if form.method != "post" or form.has_password() or UNSAFE_ACTION.search(form.action.path):
                 continue
             base = {i.get("name", ""): i.get("value", "") for i in form.inputs if i.get("name")}
@@ -432,6 +436,7 @@ class A05InjectionScanner(BaseScanner):
         return out
 
     # ── XXE on XML-accepting endpoints ────────────────────────
+    @full_only  # an XML POST is processed like a real request
     async def check_xxe(self) -> list[dict]:
         out = []
         body = ('<?xml version="1.0"?>'

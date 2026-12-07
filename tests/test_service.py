@@ -110,6 +110,31 @@ def test_diff_keys():
     assert [i["title"] for i in d["unchanged"]] == ["both"]
 
 
+def test_diff_keeps_same_title_findings_apart():
+    """Two SQL injection points are two findings: fixing one of them shows up as fixed."""
+    def scan(*params):
+        return {"categories": ["A05"], "options": {"profile": "safe"}, "results": {"A05": {
+            "error": False, "stats": {"skipped_checks": ["check_xxe"]},  # full-only check, skipped in both scans
+            "findings": [{"title": "SQL injection (database error)", "severity": "high",
+                          "location": f"http://x/item?{p}="} for p in params]}}}
+    d = reports.diff(scan("id", "sort"), scan("id"))
+    assert [i["location"] for i in d["fixed"]] == ["http://x/item?sort="]
+    assert [i["location"] for i in d["unchanged"]] == ["http://x/item?id="]
+    assert d["untested"] == []
+
+
+def test_private_targets_refused_without_opt_in(client, vuln_url, monkeypatch):
+    from scan import main
+    monkeypatch.delenv("WEBTESTER_ALLOW_PRIVATE", raising=False)
+    r = client.post("/api/scans", json={"target": vuln_url, "categories": ["A02"], "consent": True})
+    assert r.status_code == 403 and "WEBTESTER_ALLOW_PRIVATE" in r.json["message"]
+    r = client.post("/api/scans", json={"target": "http://169.254.169.254/latest/meta-data/",
+                                        "categories": ["A02"], "consent": True, "allow_private": True})
+    assert r.status_code == 403, "the web API cannot switch the guard off"
+    assert main([vuln_url, "-c", "A02", "--no-osv"]) == 2
+    assert main([vuln_url, "-c", "A02", "--no-osv", "--allow-private", "--fail-on", "none"]) == 0
+
+
 def test_cli_exit_codes(vuln_url, safe_url, unreachable_url, tmp_path):
     from scan import main
     out = tmp_path / "report.sarif"

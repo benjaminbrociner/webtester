@@ -11,12 +11,13 @@ Every OWASP scanner subclasses ``BaseScanner``. The base class owns:
 * a same-site crawler (shared by all scanners in a job) that builds a ``SiteMap``
   of pages, links, forms, scripts and API endpoints (OpenAPI / GraphQL / script refs)
 * running checks concurrently with a per-check time budget, skipping active checks
-  in the passive profile
+  in the passive profile and form-submitting checks outside the full profile
 * the finding format and the overall risk calculation
 
 Subclasses set ``category`` / ``title`` / ``reference`` and implement ``checks()``,
 returning bound coroutine methods. Checks that only read pages already fetched by
-the crawler are decorated with ``@passive``. Each check returns a list of findings
+the crawler are decorated with ``@passive``; checks that submit forms (and so may
+create or change data) are decorated with ``@full_only``. Each check returns a list of findings
 built with ``self.finding(...)``.
 """
 
@@ -417,6 +418,12 @@ def passive(fn):
     return fn
 
 
+def full_only(fn):
+    """Mark a check that submits forms or otherwise may create or change data: full profile only."""
+    fn.full_only = True
+    return fn
+
+
 class BaseScanner:
     category = "A00"
     title = "Unnamed"
@@ -536,9 +543,10 @@ class BaseScanner:
 
     async def _run_checks(self) -> list[dict]:
         fns = self.checks()
-        if self.profile == "passive":
-            self.skipped_checks = [f.__name__.lstrip("_") for f in fns if not getattr(f, "passive", False)]
-            fns = [f for f in fns if getattr(f, "passive", False)]
+        skip = [f for f in fns if (self.profile == "passive" and not getattr(f, "passive", False))
+                or (self.profile != "full" and getattr(f, "full_only", False))]
+        self.skipped_checks = [f.__name__.lstrip("_") for f in skip]
+        fns = [f for f in fns if f not in skip]
         tasks = {asyncio.create_task(fn()): fn.__name__.lstrip("_") for fn in fns}
         self._check_tasks = list(tasks)
         findings: list[dict] = []
@@ -932,6 +940,6 @@ class BaseScanner:
         if self.failed_requests:
             summary += f", {self.failed_requests} failed — results may be incomplete"
         if self.skipped_checks:
-            summary += f". {len(self.skipped_checks)} active check(s) skipped (passive profile)"
+            summary += f". {len(self.skipped_checks)} check(s) not part of the {self.profile} profile were skipped"
         return {**base, "findings": findings, "error": False, "summary": summary + ".",
                 "risk_level": self.calculate_risk(findings)}
