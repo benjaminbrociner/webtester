@@ -1,5 +1,7 @@
 # WebTester — OWASP Top 10 (2025) Web Scanner
 
+[![tests](https://github.com/benjaminbrociner/webtester/actions/workflows/tests.yml/badge.svg)](https://github.com/benjaminbrociner/webtester/actions/workflows/tests.yml) ![license: MIT](https://img.shields.io/badge/license-MIT-green) ![python: 3.11+](https://img.shields.io/badge/python-3.11+-blue)
+
 WebTester is a web scanner that checks a website you own, or are allowed to test, against the
 [OWASP Top 10 (2025)](https://owasp.org/Top10/), the industry's list of the most common web-application security
 risks. You can run it as a local web app or from the command line (for example in a CI pipeline).
