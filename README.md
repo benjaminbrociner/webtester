@@ -12,7 +12,7 @@ It crawls the site, runs the checks for one category or all ten, and reports eac
 - **how serious it is** (critical → info) and **how confident** the scanner is
 - **why it matters**, the matching **CWE** ID, and **how to fix it**
 
-Scans run in the background with live progress. They are kept in a history so you can download reports
+Scans run in the background with live progress and can be cancelled while running. They are kept in a history so you can download reports
 (HTML, JSON, SARIF) and compare two scans to see what was fixed and what is new.
 
 > ⚠️ **Only scan systems you own or have written permission to test.** Scanning other sites can be illegal.
@@ -64,7 +64,7 @@ these checks", not "secure".
 | A07 | Authentication Failures | Login forms sent over HTTP or with GET, missing brute-force throttling, weak password rules, session IDs in URLs, weak JWTs, Basic auth over HTTP, and whether your supplied session works |
 | A08 | Software or Data Integrity Failures | Third-party scripts without Subresource Integrity, unpinned CDN versions, serialized objects in cookies/fields, exposed CI/CD files |
 | A09 | Security Logging and Alerting Failures | Only signals visible from outside: CSP/NEL violation reporting, `security.txt`, request-ID headers, whether obvious attack requests are blocked |
-| A10 | Mishandling of Exceptional Conditions | Sends malformed input (bad JSON, wrong types, oversized or invalid encodings) to pages and API endpoints and looks for crashes, stack traces and debug error pages |
+| A10 | Mishandling of Exceptional Conditions | Sends malformed input (bad JSON, wrong types, oversized or invalid encodings) to pages and API endpoints and looks for crashes, stack traces and debug error pages; also reports sites that answer missing pages with HTTP 2xx (soft 404) |
 
 The crawler also reads `sitemap.xml`, OpenAPI/Swagger specifications and GraphQL endpoints, so API routes that no
 page links to are tested too.
