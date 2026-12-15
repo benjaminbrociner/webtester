@@ -13,7 +13,7 @@ It crawls the site, runs the checks for one category or all ten, and reports eac
 - **why it matters**, the matching **CWE** ID, and **how to fix it**
 
 Scans run in the background with live progress. They are kept in a history so you can download reports
-(HTML/PDF, JSON, SARIF) and compare two scans to see what was fixed and what is new.
+(HTML, JSON, SARIF) and compare two scans to see what was fixed and what is new.
 
 > ⚠️ **Only scan systems you own or have written permission to test.** Scanning other sites can be illegal.
 
@@ -71,12 +71,20 @@ page links to are tested too.
 
 ## Quick start (web app)
 
-Requires **Python 3.11 or newer**.
+Requires **Python 3.11 or newer** and git.
 
 ```bash
+git clone https://github.com/benjaminbrociner/webtester.git
+cd webtester
+python3 -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 python3 WebInterface
 ```
+
+The virtual environment keeps the dependencies out of your system Python (Debian and Ubuntu
+refuse a plain `pip install` outside one). Activate it again in every new terminal before
+running `WebInterface`, `scan.py` or the tests.
 
 The web app is served by [Waitress](https://docs.pylonsproject.org/projects/waitress/) (`FLASK_DEBUG=1` uses
 Flask's development server instead). Open <http://localhost:5000>, then:
